@@ -1,0 +1,1051 @@
+/// Everything on screen, drawn from `vault.app.State`.
+namespace vault.view
+
+priv const BACK: u32 = 0x101113
+priv const PAGE: u32 = 0x16181c
+priv const SURFACE: u32 = 0x1d1f24
+priv const RAISED: u32 = 0x24272d
+priv const LINE: u32 = 0x282b31
+priv const TEXT: u32 = 0xe5e5e5
+priv const SOFT: u32 = 0xb6b9bf
+priv const MUTED: u32 = 0x858a94
+priv const RED: u32 = 0xe5383b
+priv const LINK: u32 = 0xf2777a
+priv const CODE_BACK: u32 = 0x0f1012
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+priv fn tint(c: u32, a: f32) -> ui.Color { ui.Color.from_rgb(c, a) }
+priv fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+priv fn box_of(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: fixed(w), h: fixed(h), style } }
+
+/// Hover and press fills shared by every clickable row and button.
+priv fn press(radius: f32, bg: Option<ui.Color> = .None) -> ui.Style {
+    ui.Style { radius, bg, hover_bg: .Some(tint(0xffffff, 0.06)), pressed_bg: .Some(tint(0xffffff, 0.1)) }
+}
+
+/// One line of text painted at `x`, centered on `mid`.
+priv fn put(mut v: ui.View<vault.app.Msg>, text: str, x: f32, mid: f32, w: f32, size: f32, face: u8, color: u32) {
+    let h = size * 1.4
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, mid - h / 2.0, w + 8.0, h), color: rgb(color), font: ui.Font.sized(size, face) })
+}
+
+/// `text` cut to `w` points with an ellipsis.
+priv fn fit(mut v: ui.View<vault.app.Msg>, text: str, w: f32, size: f32, face: u8) -> str {
+    let full = v.measure_text(text, ui.Font.sized(size, face))
+    if full <= w || full <= 0.0 { return text.clone() }
+    let keep = (text.len().to_f32() * std.num.max(w - size, 0.0) / full).to_u64()
+    let end = std.text.floor_char_boundary(text, std.num.min(keep, text.len()))
+    let cut = std.text.trim_end_view(text[0..end])
+    "$cut\u{2026}"
+}
+
+priv fn fill(mut v: ui.View<vault.app.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius })
+}
+
+priv fn icon(mut v: ui.View<vault.app.Msg>, key: str, which: vault.icon.Icon, ink: u32) {
+    v.canvas_static(key, ui.Size { w: 16.0, h: 16.0 }, { mut c => vault.icon.paint(mut c, which, rgb(ink)) })
+}
+
+priv fn icon_button(mut v: ui.View<vault.app.Msg>, key: str, label: str, which: vault.icon.Icon, lit: bool, move msg: vault.app.Msg) {
+    let style = v.style(press(6.0))
+    v.col(key, ui.Box { w: fixed(28.0), h: fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
+        icon(mut v, "i", which, if lit { TEXT } else { MUTED })
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+/// A segmented choice: the picked part is raised.
+priv fn choice(mut v: ui.View<vault.app.Msg>, key: str, label: str, w: f32, h: f32, on: bool, move msg: vault.app.Msg) {
+    let base = if on { press(5.0, .Some(rgb(RAISED))) } else { press(5.0) }
+    let style = v.style(base)
+    v.col(key, box_of(w, h, style)) { mut v =>
+        let tw = v.measure_text(label, ui.Font.sized(12.5, 1))
+        put(mut v, label, (w - tw) / 2.0, h / 2.0, tw, 12.5, 1, if on { TEXT } else { MUTED })
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+/// The rows of a list of `n` equal rows seen through a window `view` tall.
+priv fn window_of(n: u64, row: f32, y: f32, view: f32) -> ui.ListAt {
+    let first = std.num.min((y / row).to_u64(), n)
+    let end = std.num.min(first + (view / row).to_u64() + 2, n)
+    ui.ListAt { first, end, anchor: first, top: first.to_f32() * row - y, sticky: .None, count: n }
+}
+
+/// A scroll track. Pressing or dragging it moves the pane.
+priv fn track(mut v: ui.View<vault.app.Msg>, key: str, area: vault.app.Area, y: f32, total: f32, view: f32) {
+    v.col(key, ui.Box { w: fixed(10.0), h: .Fill }) { mut v =>
+        if total > view + 1.0 {
+            let size = std.num.max(view * view / total, 28.0)
+            let at = (view - size) * std.num.min(y / (total - view), 1.0)
+            fill(mut v, 3.0, at, 4.0, size, tint(0xffffff, 0.16), 2.0)
+        }
+    }
+    if total <= view + 1.0 { return }
+    v.on_input { move e =>
+        let part = if e.rect.h > 0.0 { std.num.max(std.num.min(e.y / e.rect.h, 1.0), 0.0) } else { 0.0 }
+        match e.kind {
+            .Down { button: .Left, clicks: _ } => .Send(.ScrollTo { area, part })
+            .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area, by: dy })
+            _ => .Pass
+        }
+    }
+    v.on_drag { d => .Some(.ScrollTo { area, part: d.ratio_y() }) }
+}
+
+pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let base = v.style(ui.Style { bg: .Some(rgb(PAGE)), font: ui.Font.sized(13.0, 0), color: .Some(rgb(TEXT)) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
+        v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.root.is_empty() { welcome(s, mut v) } else {
+                    if s.side_open { side(s, mut v) }
+                    center(s, mut v)
+                    if s.panes().info > 0.0 { info(s, mut v) }
+                }
+            }
+            status(s, mut v)
+        }
+        if s.palette is .Some(_) { palette(s, mut v) }
+        if !(s.dialog is .None) { dialog(s, mut v) }
+        keys(s, mut v)
+    }
+}
+
+priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let shift = ui.Mods { shift: true }
+    let alt = ui.Mods { opt: true }
+    let none = ui.Mods {}
+    v.key(.Escape, none, .Escape)
+    v.key(.Char('o'), ctrl, .PickFolder)
+    if s.root.is_empty() { return }
+    v.key(.Char('k'), ctrl, .Palette)
+    v.key(.Char('p'), ctrl, .Palette)
+    v.key(.Char('n'), ctrl, .NewNote)
+    v.key(.Char('s'), ctrl, .Save)
+    v.key(.Char('e'), ctrl, .ToggleMode)
+    v.key(.Char('w'), ctrl, .CloseActive)
+    v.key(.Char('f'), ctrl, .Find)
+    v.key(.Char('r'), ctrl, .Rescan)
+    v.key(.Char('\\'), ctrl, .ToggleSide)
+    v.key(.F(5), none, .Rescan)
+    v.key(.F(2), none, .Rename)
+    v.key(.F(3), none, .FindNext(false))
+    v.key(.F(3), shift, .FindNext(true))
+    v.key(.Tab, ctrl, .NextTab(false))
+    v.key(.Tab, ui.Mods { cmd: true, shift: true }, .NextTab(true))
+    v.key(.Left, alt, .Back)
+    v.key(.Right, alt, .Forward)
+    if s.tabs.is_empty() || s.tabs[s.active].mode != .Read || s.palette is .Some(_) || !(s.dialog is .None) { return }
+    v.key(.PageDown, none, .ReadKey(0.9))
+    v.key(.PageUp, none, .ReadKey(-0.9))
+    v.key(.Down, none, .ReadKey(0.08))
+    v.key(.Up, none, .ReadKey(-0.08))
+    v.key(.Home, none, .ReadKey(-1.0e6))
+    v.key(.End, none, .ReadKey(1.0e6))
+}
+
+priv fn welcome(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let title = v.style(ui.Style { font: ui.Font.sized(24.0, 2), color: .Some(rgb(TEXT)) })
+    let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(MUTED)) })
+    let button = v.style(ui.Style {
+        radius: 8.0, bg: .Some(rgb(RED)), hover_bg: .Some(rgb(0xf04a4d)), pressed_bg: .Some(rgb(0xc92f32))
+        color: .Some(rgb(0xffffff)), font: ui.Font.aligned(14.0, 1, .Center)
+    })
+    v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        v.canvas_static("mark", ui.Size { w: 72.0, h: 72.0 }, { mut c => vault.icon.mark(mut c, 72.0, rgb(TEXT), rgb(RED)) })
+        v.text("title", "BloodVault", title)
+        if s.loading {
+            v.text("busy", "Reading notes\u{2026}", text)
+        } else {
+            v.text("text", "Open a folder of Markdown notes. Files stay where they are.", text)
+            v.button_box("open", "Open folder", fixed(150.0), fixed(38.0), button, .PickFolder)
+            v.text("hint", "Ctrl+O", text)
+        }
+    }
+}
+
+priv fn side(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let w = vault.app.SIDE_W
+    let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
+    v.col("side", ui.Box { w: fixed(w), h: .Fill, style: back }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+            v.col("name", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let name = fit(mut v, vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/')), w - 116.0, 13.5, 2)
+                put(mut v, name, 0.0, 20.0, w - 116.0, 13.5, 2, TEXT)
+            }
+            icon_button(mut v, "new", "New note", .Plus, false, .NewNote)
+            icon_button(mut v, "reload", "Read the folder again", .Reload, false, .Rescan)
+            icon_button(mut v, "folder", "Open another folder", .Folder, false, .PickFolder)
+        }
+        v.col("find", ui.Box { w: .Fill, h: fixed(44.0), pad: ui.Insets { left: 12.0, right: 12.0, top: 4.0, bottom: 8.0 } }) { mut v =>
+            let style = v.style(ui.Style { border: .Some(rgb(LINE)), border_w: 1.0, ..press(7.0, .Some(rgb(PAGE))) })
+            v.row("open", ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 9.0 }, style }) { mut v =>
+                put(mut v, "Search", 32.0, 16.0, 80.0, 13.0, 0, MUTED)
+                put(mut v, "Ctrl K", w - 72.0, 16.0, 50.0, 11.5, 0, MUTED)
+                icon(mut v, "i", .Search, MUTED)
+            }
+            v.on_click(.Palette)
+        }
+        v.row("tabs", ui.Box { w: .Fill, h: fixed(44.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
+            let half = (w - 28.0) / 2.0
+            choice(mut v, "files", "Files", half, 28.0, s.side == .Files, .ShowSide(.Files))
+            choice(mut v, "tags", "Tags", half, 28.0, s.side == .Tags, .ShowSide(.Tags))
+        }
+        if s.filter is .Some(tag) {
+            v.row("filter", ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
+                let style = v.style(ui.Style { ..press(6.0, .Some(tint(RED, 0.14))) })
+                v.row("chip", ui.Box { w: .Fill, h: fixed(28.0), align: .Center, justify: .End, pad: ui.Insets { right: 6.0 }, style }) { mut v =>
+                    let count = "${s.tree.len()}"
+                    let label = fit(mut v, "#$tag", w - 104.0, 13.0, 1)
+                    put(mut v, label, 10.0, 14.0, w - 104.0, 13.0, 1, LINK)
+                    let cw = v.measure_text(count, ui.Font.sized(12.0, 0))
+                    put(mut v, count, w - 58.0 - cw, 14.0, cw, 12.0, 0, MUTED)
+                    icon(mut v, "x", .Close, SOFT)
+                }
+                v.on_click(.ClearFilter)
+                v.describe_click_label("Clear the tag filter")
+            }
+        }
+        let n = s.tree_len()
+        let view_h = s.tree_view_h()
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("rows", ui.Box { w: .Fill, h: fixed(view_h), style: clip }) { mut v =>
+            v.list("list", ui.Box { w: .Fill, h: .Fill }, window_of(n, vault.app.TREE_H, s.tree_y, view_h)) { mut v =>
+                let at = window_of(n, vault.app.TREE_H, s.tree_y, view_h)
+                for i in at.first..at.end {
+                    if s.side == .Tags && s.filter is .None { tag_row(s, mut v, i) } else { tree_row(s, mut v, i) }
+                }
+            }
+            track(mut v, "bar", .Tree, s.tree_y, n.to_f32() * vault.app.TREE_H + 12.0, view_h)
+        }
+        wheel(mut v, .Tree)
+    }
+}
+
+/// Sends the wheel over the node just closed to `area`.
+priv fn wheel(mut v: ui.View<vault.app.Msg>, area: vault.app.Area) {
+    v.on_input { move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area, by: dy })
+        _ => .Pass
+    } }
+}
+
+priv fn tag_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64) {
+    if i >= s.ix.tags.len() { return }
+    let w = vault.app.SIDE_W - 10.0
+    let style = v.style(press(0.0))
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), style }) { mut v =>
+        let label = fit(mut v, "#${s.ix.tags[i].name}", w - 80.0, 13.0, 0)
+        put(mut v, label, 20.0, 14.0, w - 80.0, 13.0, 0, SOFT)
+        let count = "${s.ix.tags[i].count}"
+        let cw = v.measure_text(count, ui.Font.sized(12.0, 0))
+        put(mut v, count, w - 12.0 - cw, 14.0, cw, 12.0, 0, MUTED)
+    }
+    v.on_click(.Filter(s.ix.tags[i].name.clone()))
+}
+
+priv fn tree_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64) {
+    if i >= s.tree.len() { return }
+    let w = vault.app.SIDE_W - 10.0
+    match s.tree[i] {
+        .Folder { path, depth, open } => {
+            let x = 14.0 + std.num.min(depth, 8).to_f32() * 14.0
+            let style = v.style(press(0.0))
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), align: .Center, pad: ui.Insets { left: x - 3.0 }, style }) { mut v =>
+                let name = fit(mut v, vault.path.file_name(path), w - x - 30.0, 13.0, 1)
+                put(mut v, name, x + 18.0, 14.0, w - x - 30.0, 13.0, 1, SOFT)
+                icon(mut v, "i", if open { .Down } else { .Right }, MUTED)
+            }
+            v.on_click(.Fold(path.clone()))
+        }
+        .Note { path, depth } => {
+            let on = !s.tabs.is_empty() && s.tabs[s.active].path == path
+            let x = 32.0 + std.num.min(depth, 8).to_f32() * 14.0
+            let style = v.style(if on { press(0.0, .Some(tint(RED, 0.13))) } else { press(0.0) })
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), style }) { mut v =>
+                if on { fill(mut v, 0.0, 0.0, 3.0, vault.app.TREE_H, rgb(RED)) }
+                let name = fit(mut v, vault.path.stem(path), w - x - 12.0, 13.0, if on { 1 } else { 0 })
+                put(mut v, name, x, 14.0, w - x - 12.0, 13.0, if on { 1 } else { 0 }, if on { TEXT } else { SOFT })
+            }
+            opens(mut v, path, .None)
+        }
+    }
+}
+
+/// Click opens `path`; Ctrl+click and the middle button open it in a new tab.
+priv fn opens(mut v: ui.View<vault.app.Msg>, path: str, line: Option<u32>) {
+    v.on_click(.Open { path: path.clone(), fresh: false, line })
+    v.on_input { move e => match e.kind {
+        .Down { button: .Middle, clicks: _ } => .Send(.Open { path: path.clone(), fresh: true, line })
+        .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Open { path: path.clone(), fresh: true, line }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        tabs(s, mut v)
+        if s.tabs.is_empty() {
+            let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(MUTED)) })
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                v.text("a", if s.ix.len() == 0 { "This folder has no Markdown notes yet" } else { "No note is open" }, text)
+                v.text("b", "Ctrl+K to search, Ctrl+N for a new note", text)
+            }
+        } else {
+            toolbar(s, mut v)
+            if s.find is .Some(f) { find_bar(f, mut v) }
+            let p = s.panes()
+            v.row("panes", ui.Box { w: .Fill, h: fixed(p.h) }) { mut v =>
+                if p.edit > 0.0 { editor(s, mut v, p.edit, p.h) }
+                if p.read > 0.0 { preview(s, mut v, p.read, p.h, p.edit > 0.0) }
+            }
+        }
+    }
+}
+
+priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(rgb(BACK)) })
+    let h = vault.app.TABS_H
+    let p = s.panes()
+    v.row("tabs", ui.Box { w: .Fill, h: fixed(h), align: .Center, pad: ui.Insets { left: 6.0, right: 6.0 }, style: bg }) { mut v =>
+        icon_button(mut v, "side", "Toggle the sidebar", .Side, s.side_open, .ToggleSide)
+        v.spacer("gap", fixed(6.0), fixed(1.0))
+        let n = s.tabs.len()
+        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 90.0 - p.info) / n.to_f32(), 200.0) }
+        for i in 0..n {
+            let on = i == s.active
+            let base = if on { press(0.0, .Some(rgb(PAGE))) } else { press(0.0) }
+            let style = v.style(ui.Style { clip_children: true, ..base })
+            v.row_ix(i, ui.Box { w: fixed(w), h: fixed(h), align: .Center, justify: .End, pad: ui.Insets { right: 6.0 }, style }) { mut v =>
+                if on { fill(mut v, 0.0, 0.0, w, 2.0, rgb(RED)) }
+                let x: f32 = if s.tabs[i].dirty { 26.0 } else { 14.0 }
+                if s.tabs[i].dirty { fill(mut v, 12.0, h / 2.0 - 3.0, 7.0, 7.0, rgb(RED), 3.5) }
+                let name = fit(mut v, vault.path.stem(s.tabs[i].path), w - x - 34.0, 13.0, 0)
+                put(mut v, name, x, h / 2.0, w - x - 34.0, 13.0, 0, if on { TEXT } else { MUTED })
+                let close = v.style(press(5.0))
+                v.col("x", ui.Box { w: fixed(22.0), h: fixed(22.0), align: .Center, justify: .Center, style: close }) { mut v =>
+                    icon(mut v, "i", .Close, if on { SOFT } else { MUTED })
+                }
+                v.on_click(.CloseTab(i))
+                v.describe_click_label("Close tab")
+            }
+            v.on_click(.Tab(i))
+            v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
+        }
+        v.space()
+        if n > 0 { icon_button(mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
+    }
+}
+
+priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let i = s.active
+    let path: str = s.tabs[i].path.clone()
+    let mode = s.tabs[i].mode
+    v.row("bar", ui.Box { w: .Fill, h: fixed(vault.app.BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
+        icon_button(mut v, "back", "Back", .Left, s.past_at > 0, .Back)
+        icon_button(mut v, "forward", "Forward", .Right, s.past_at + 1 < s.past.len(), .Forward)
+        v.col("path", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let room = std.num.max(s.panes().body - 330.0, 40.0)
+            let dir = vault.path.folder(path)
+            let x: f32 = 8.0
+            if !dir.is_empty() {
+                let shown = fit(mut v, "${dir.replace("/", " / ")} / ", room * 0.6, 12.5, 0)
+                let w = v.measure_text(shown, ui.Font.sized(12.5, 0))
+                put(mut v, shown, x, 20.0, w, 12.5, 0, MUTED)
+                x += w + 3.0
+            }
+            let name = fit(mut v, vault.path.stem(path), std.num.max(room - x, 30.0), 12.5, 1)
+            put(mut v, name, x, 20.0, room - x, 12.5, 1, SOFT)
+        }
+        icon_button(mut v, "rename", "Rename (F2)", .Pencil, false, .Rename)
+        icon_button(mut v, "search", "Find in note (Ctrl+F)", .Search, s.find is .Some(_), .Find)
+        v.spacer("gap", fixed(8.0), fixed(1.0))
+        let group = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BACK)) })
+        v.row("mode", ui.Box { w: fixed(168.0), h: fixed(30.0), align: .Center, pad: ui.Insets.all(3.0), style: group }) { mut v =>
+            choice(mut v, "read", "Read", 54.0, 24.0, mode == .Read, .SetMode(.Read))
+            choice(mut v, "edit", "Edit", 54.0, 24.0, mode == .Write, .SetMode(.Write))
+            choice(mut v, "split", "Split", 54.0, 24.0, mode == .Split, .SetMode(.Split))
+        }
+    }
+}
+
+priv fn field_style() -> ui.Style {
+    ui.Style {
+        radius: 7.0, bg: .Some(rgb(BACK)), border: .Some(rgb(LINE)), border_w: 1.0
+        color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.5, 0)
+    }
+}
+
+priv fn find_bar(f: vault.app.Find, mut v: ui.View<vault.app.Msg>) {
+    v.row("find", ui.Box { w: .Fill, h: fixed(vault.app.FIND_H), align: .Center, gap: 4.0, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+        let style = v.style(field_style())
+        v.field("text", "Find in note", f.text, ui.FieldSpec { w: fixed(280.0), h: fixed(30.0), style }, { move t => .FindText(t) })
+        v.on_key(.Enter, ui.Mods {}, .FindNext(false))
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindNext(true))
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        v.col("count", ui.Box { w: fixed(92.0), h: .Fill }) { mut v =>
+            let label = if f.text.is_empty() { "" } else if f.hits.is_empty() { "No matches" } else { "${f.at + 1} of ${f.hits.len()}" }
+            put(mut v, label, 8.0, 21.0, 84.0, 12.5, 0, MUTED)
+        }
+        icon_button(mut v, "up", "Previous match", .Up, true, .FindNext(true))
+        icon_button(mut v, "down", "Next match", .Down, true, .FindNext(false))
+        icon_button(mut v, "close", "Close", .Close, true, .Escape)
+    }
+}
+
+priv fn ink_of(ink: vault.page.Ink) -> u32 {
+    match ink {
+        .Body => 0xd3d5d9
+        .Strong => 0xf4f4f5
+        .Muted => MUTED
+        .Link => LINK
+        .Missing => 0xa8595c
+        .Tag => LINK
+        .Code => 0xd9c7a7
+        .Accent => RED
+    }
+}
+
+priv fn preview(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32, split: bool) {
+    let i = s.active
+    let y = s.tabs[i].read_y
+    let n = s.tabs[i].page.lines.len()
+    let (left, _width) = vault.app.column(w)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("read", ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+        if split { fill(mut v, 0.0, 0.0, 1.0, h, rgb(LINE)) }
+        if n > 0 {
+            let first = s.tabs[i].page.line_at(std.num.max(y - vault.app.PAD_TOP, 0.0))
+            let end = first
+            while end < n && s.tabs[i].page.lines[end].y + vault.app.PAD_TOP < y + h { end += 1 }
+            let top = s.tabs[i].page.lines[first].y + vault.app.PAD_TOP - y
+            v.list("lines", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: n }) { mut v =>
+                for k in first..end { page_line(s, mut v, i, k, left) }
+            }
+        }
+        track(mut v, "bar", .Read, y, s.tabs[i].read_h(), h)
+    }
+    wheel(mut v, .Read)
+}
+
+priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k: u64, left: f32) {
+    let l = s.tabs[tab].page.lines[k]
+    let x = left + l.x
+    v.stack_ix(k, ui.Box { w: .Fill, h: fixed(l.h) }) { mut v =>
+        for b in l.bars { fill(mut v, left + b, 0.0, 3.0, l.h, rgb(RED), 0.0) }
+        match l.kind {
+            .Rule => fill(mut v, x, 0.0, l.w, 1.0, rgb(0x33363d))
+            .Code { first, last } => {
+                let c = rgb(CODE_BACK)
+                if first && last { fill(mut v, x, 0.0, l.w, l.h, c, 8.0) }
+                else if first { fill(mut v, x, 0.0, l.w, l.h, c, 8.0); fill(mut v, x, 8.0, l.w, l.h - 8.0, c) }
+                else if last { fill(mut v, x, 0.0, l.w, l.h, c, 8.0); fill(mut v, x, 0.0, l.w, l.h - 8.0, c) }
+                else { fill(mut v, x, 0.0, l.w, l.h, c) }
+            }
+            .Row { head, odd: _, last: _ } => {
+                if head { fill(mut v, x, 0.0, l.w, l.h, rgb(SURFACE), 0.0) }
+                fill(mut v, x, l.h - 1.0, l.w, 1.0, rgb(0x33363d))
+            }
+            _ => {}
+        }
+        for g in l.segs {
+            if g.look.chip { fill(mut v, x + g.x - 4.0, g.y - 1.0, g.w + 8.0, g.look.size * 1.4, rgb(RAISED), 4.0) }
+        }
+        if s.find is .Some(f) && s.tabs[tab].mode == .Read { page_hits(f, mut v, l, x) }
+        for g in l.segs {
+            let color = rgb(ink_of(g.look.ink))
+            let _ = v.paint_text(g.text, ui.PaintText { at: ui.Rect.new(x + g.x, g.y, g.w + 8.0, g.look.size * 1.4), color, font: ui.Font.sized(g.look.size, g.look.face) })
+            if g.look.link != vault.page.NO_LINK && g.look.ink != .Tag {
+                fill(mut v, x + g.x, g.y + g.look.size * 1.3, g.w, 1.0, tint(ink_of(g.look.ink), 0.45))
+            }
+            if g.look.strike { fill(mut v, x + g.x, g.y + g.look.size * 0.75, g.w, 1.0, color) }
+        }
+        marker(mut v, l, left)
+        for i in 0..l.segs.len() {
+            let look = l.segs[i].look
+            if look.link == vault.page.NO_LINK { continue }
+            hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link)
+        }
+        if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link) }
+    }
+}
+
+/// An invisible button over link `link` of the page.
+priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: f32, link: u32) {
+    v.col_ix(key, ui.Box { w: fixed(x + w), h: fixed(y + h), pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let style = v.style(press(4.0))
+        v.rect("hit", box_of(w, h, style))
+        v.on_click(.Link { at: link, fresh: false })
+        v.on_input { move e => match e.kind {
+            .Down { button: .Middle, clicks: _ } => .Send(.Link { at: link, fresh: true })
+            .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Link { at: link, fresh: true }) } else { .Pass }
+            _ => .Pass
+        } }
+    }
+}
+
+/// The bullet, number or box in front of a list item.
+priv fn marker(mut v: ui.View<vault.app.Msg>, l: vault.page.Line, left: f32) {
+    match l.mark {
+        .None => {}
+        .Bullet(x) => fill(mut v, left + x + 8.0, 10.0, 5.0, 5.0, rgb(RED), 2.5)
+        .Number { x, text } => {
+            let w = v.measure_text(text, ui.Font.sized(14.0, 0))
+            put(mut v, text, left + x + 19.0 - w, 12.5, w, 14.0, 0, MUTED)
+        }
+        .Task { x, done, link: _ } => {
+            let at = ui.Rect.new(left + x + 1.0, 4.0, 16.0, 16.0)
+            if done {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(RED), radius: 4.0 })
+                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + x + 1.0, 3.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
+            } else {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
+            }
+        }
+    }
+}
+
+/// Marks what the find bar matched on this line.
+priv fn page_hits(f: vault.app.Find, mut v: ui.View<vault.app.Msg>, l: vault.page.Line, x: f32) {
+    if l.segs.is_empty() { return }
+    let from = l.segs[0].at
+    // Matches are in order, so skip to the first that can reach this line.
+    let lo: u64 = 0
+    let hi = f.hits.len()
+    while lo < hi { let mid = (lo + hi) / 2; if f.hits[mid].1 <= from { lo = mid + 1 } else { hi = mid } }
+    let k = lo
+    for g in l.segs {
+        let end = g.at + g.text.len()
+        let j = k
+        while j < f.hits.len() && f.hits[j].0 < end {
+            let a = std.num.max(f.hits[j].0, g.at)
+            let z = std.num.min(f.hits[j].1, end)
+            if z > a {
+                let font = ui.Font.sized(g.look.size, g.look.face)
+                let x0 = v.measure_text(g.text[0..a - g.at], font)
+                let x1 = v.measure_text(g.text[0..z - g.at], font)
+                fill(mut v, x + g.x + x0 - 1.0, g.y - 1.0, x1 - x0 + 2.0, g.look.size * 1.45, tint(if j == f.at { RED } else { 0xe5b838 }, if j == f.at { 0.6 } else { 0.28 }), 3.0)
+            }
+            j += 1
+        }
+    }
+}
+
+/// Colors one source line of the editor: `(from, to, ink)` runs that cover it.
+priv fn colors(text: str, from: u64, to: u64, fenced: bool) -> Vec<(u64, u64, vault.page.Ink)> {
+    let out: Vec<(u64, u64, vault.page.Ink)> = []
+    if fenced { out.push((from, to, .Code)); return out }
+    let i = from
+    while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    let hashes: u64 = 0
+    while i + hashes < to && text.byte(i + hashes) == '#' { hashes += 1 }
+    let rest: vault.page.Ink = .Body
+    let at = from
+    if hashes > 0 && hashes <= 6 && (i + hashes == to || text.byte(i + hashes) == ' ') {
+        out.push((from, i + hashes, .Accent))
+        at = i + hashes
+        rest = .Strong
+    } else if i < to && (text.byte(i) == '>' || ((text.byte(i) == '-' || text.byte(i) == '*' || text.byte(i) == '+') && i + 1 < to && text.byte(i + 1) == ' ')) {
+        out.push((from, i + 1, .Accent))
+        at = i + 1
+    }
+    let plain = at
+    while at < to {
+        let b = text.byte(at)
+        let end: u64 = 0
+        let ink: vault.page.Ink = .Body
+        if b == '`' {
+            let close = std.bytes.find_byte(text, at + 1, to, '`')
+            if close < to { end = close + 1; ink = .Code }
+        } else if b == '[' && at + 1 < to && text.byte(at + 1) == '[' {
+            let close = vault.scan.wikilink_end(text, at)
+            if close > 0 && close <= to { end = close; ink = .Link }
+        } else if b == '#' {
+            let k = vault.scan.tag_len(text, at)
+            if k > 1 && at + k <= to { end = at + k; ink = .Tag }
+        } else if b == '*' && at + 1 < to && text.byte(at + 1) == '*' {
+            let close = std.bytes.find(text, at + 2, to, "**")
+            if close + 2 <= to && close > at + 2 { end = close + 2; ink = .Strong }
+        } else if b == '[' {
+            let close = std.bytes.find(text, at, to, "](")
+            let stop = if close < to { std.bytes.find_byte(text, close, to, ')') } else { to }
+            if stop < to { end = stop + 1; ink = .Link }
+        }
+        if end == 0 { at += 1; continue }
+        if at > plain { out.push((plain, at, rest)) }
+        out.push((at, end, ink))
+        at = end
+        plain = end
+    }
+    if to > plain { out.push((plain, to, rest)) }
+    out
+}
+
+/// Paints `text[from..to]` on the column grid, restarting the run after any wide character.
+priv fn grid_text(mut v: ui.View<vault.app.Msg>, text: str, start: u64, from: u64, to: u64, cell: f32, ink: u32) {
+    let col = vault.edit.cols_between(text, start, from)
+    let at = from
+    let i = from
+    let next = col
+    while i < to {
+        let b = text.byte(i)
+        let len: u64 = 1
+        let w: u64 = 1
+        let odd = false
+        if b == '\t' { w = 4; odd = true } else if b >= 128 {
+            let d = std.text.decode_char(text, i)
+            len = d.len
+            w = vault.edit.char_cols(d.c)
+            odd = d.c >= 0x2000
+        }
+        if odd {
+            grid_run(mut v, text, at, i, col, cell, ink)
+            if b != '\t' { grid_run(mut v, text, i, i + len, next, cell, ink) }
+            next += w
+            i += len
+            at = i
+            col = next
+            continue
+        }
+        next += w
+        i += len
+    }
+    grid_run(mut v, text, at, to, col, cell, ink)
+}
+
+priv fn grid_run(mut v: ui.View<vault.app.Msg>, text: str, from: u64, to: u64, col: u64, cell: f32, ink: u32) {
+    if to <= from { return }
+    let size = vault.app.EDIT_PT
+    let w = (to - from).to_f32() * cell + 40.0
+    let at = ui.Rect.new(vault.app.PAD_X + col.to_f32() * cell, (vault.app.ROW_H - size * 1.3) / 2.0, w, size * 1.4)
+    let _ = v.paint_text(text[from..to], ui.PaintText { at, color: rgb(ink), font: ui.Font.sized(size, vault.page.MONO) })
+}
+
+priv fn editor(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32) {
+    let i = s.active
+    let n = s.tabs[i].rows.len()
+    let y = s.tabs[i].edit_y
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("editor", ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+        let first = std.num.min((std.num.max(y - vault.app.PAD_TOP, 0.0) / vault.app.ROW_H).to_u64(), n)
+        let end = std.num.min(first + (h / vault.app.ROW_H).to_u64() + 2, n)
+        let top = first.to_f32() * vault.app.ROW_H + vault.app.PAD_TOP - y
+        v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: n }) { mut v =>
+            let caret_row = vault.edit.row_of(s.tabs[i].rows, s.tabs[i].buf.caret)
+            for k in first..end { edit_row(s, mut v, i, k, k == caret_row, w) }
+        }
+        track(mut v, "bar", .Edit, y, s.tabs[i].edit_h(), h)
+    }
+    let dragging = s.drag
+    v.on_input { move e => typed(move e, dragging) }
+    v.describe_click_label("Note text")
+}
+
+priv fn edit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k: u64, here: bool, w: f32) {
+    let row = s.tabs[tab].rows[k]
+    let cell = s.cell
+    let h = vault.app.ROW_H
+    v.row_ix(k, ui.Box { w: .Fill, h: fixed(h) }) { mut v =>
+        // A draw can run between a key and the new layout.
+        if row.end <= s.tabs[tab].buf.text.len() {
+            let (a, z) = s.tabs[tab].buf.selection()
+            if here && a == z { fill(mut v, 0.0, 0.0, w, h, tint(0xffffff, 0.025)) }
+            if s.find is .Some(f) {
+                for j in 0..f.hits.len() {
+                    if f.hits[j].1 <= row.start { continue }
+                    if f.hits[j].0 >= row.end { break }
+                    let from = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.max(f.hits[j].0, row.start)).to_f32()
+                    let to = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.min(f.hits[j].1, row.end)).to_f32()
+                    fill(mut v, vault.app.PAD_X + from * cell, 2.0, (to - from) * cell, h - 4.0, tint(0xe5b838, 0.28), 3.0)
+                }
+            }
+            if z > a && a <= row.end && z > row.start {
+                let from = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.max(a, row.start)).to_f32()
+                let to = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.min(z, row.end)).to_f32() + (if z > row.end { 0.6 } else { 0.0 })
+                fill(mut v, vault.app.PAD_X + from * cell, 0.0, (to - from) * cell, h, tint(RED, 0.32), 2.0)
+            }
+            let line = row.line
+            let fenced = line < s.tabs[tab].fenced.len() && s.tabs[tab].fenced[line]
+            let (from, to) = vault.edit.line_bounds(s.tabs[tab].buf.text, row.start)
+            for c in colors(s.tabs[tab].buf.text, from, to, fenced) {
+                let start = std.num.max(c.0, row.start)
+                let stop = std.num.min(c.1, row.end)
+                if stop > start { grid_text(mut v, s.tabs[tab].buf.text, row.start, start, stop, cell, ink_of(c.2)) }
+            }
+            if here {
+                let col = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.min(s.tabs[tab].buf.caret, row.end)).to_f32()
+                fill(mut v, vault.app.PAD_X + col * cell - 0.5, 3.0, 2.0, h - 6.0, rgb(RED), 1.0)
+            }
+        }
+    }
+}
+
+priv fn go(motion: vault.edit.Motion, extend: bool) -> ui.Reply<vault.app.Msg> { .Send(.Edit(.Go { motion, extend })) }
+
+/// What a key, a character or the mouse does in the editor. App shortcuts pass through.
+priv fn typed(move e: ui.InputEvent, dragging: bool) -> ui.Reply<vault.app.Msg> {
+    let shift = e.mods.shift
+    let ctrl = e.mods.cmd
+    match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Edit(.Press { x: e.x, y: e.y, clicks, extend: shift }))
+        .Move => if dragging { .Send(.Edit(.Drag { x: e.x, y: e.y })) } else { .Pass }
+        .Up(_) | .Cancel => .Send(.Edit(.Release))
+        .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Edit, by: dy })
+        .Text(text) => if ctrl || text.is_empty() { .Pass } else { .Send(.Edit(.Insert(text.clone()))) }
+        .Key { key, repeat: _ } => {
+            if e.mods.opt || e.mods.ctrl { return .Pass }
+            match key {
+                .Left => go(if ctrl { .WordLeft } else { .Left }, shift)
+                .Right => go(if ctrl { .WordRight } else { .Right }, shift)
+                .Up => if ctrl { .Pass } else { go(.Up, shift) }
+                .Down => if ctrl { .Pass } else { go(.Down, shift) }
+                .PageUp => go(.Page(-1), shift)
+                .PageDown => go(.Page(1), shift)
+                .Home => go(if ctrl { .Start } else { .RowStart }, shift)
+                .End => go(if ctrl { .End } else { .RowEnd }, shift)
+                .Enter => .Send(.Edit(.Newline))
+                .Space => .Send(.Edit(.Insert(" ")))
+                .Tab => if ctrl { .Pass } else { .Send(.Edit(.Indent(shift))) }
+                .Backspace => .Send(.Edit(.Backspace(ctrl)))
+                .Delete => .Send(.Edit(.Delete(ctrl)))
+                .Char(ch) => if !ctrl { .Pass }
+                    else if ch == 'a' { .Send(.Edit(.All)) }
+                    else if ch == 'c' { .Send(.Edit(.Copy)) }
+                    else if ch == 'x' { .Send(.Edit(.Cut)) }
+                    else if ch == 'v' { .Send(.Edit(.Paste)) }
+                    else if ch == 'z' { .Send(.Edit(if shift { .Redo } else { .Undo })) }
+                    else if ch == 'y' { .Send(.Edit(.Redo)) }
+                    else if ch == 'b' { .Send(.Edit(.Mark("**"))) }
+                    else if ch == 'i' { .Send(.Edit(.Mark("*"))) }
+                    else { .Pass }
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn info(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let w = vault.app.INFO_W
+    let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
+    v.col("info", ui.Box { w: fixed(w), h: .Fill, style: back }) { mut v =>
+        v.spacer("top", .Fill, fixed(vault.app.TABS_H))
+        v.row("head", ui.Box { w: .Fill, h: fixed(vault.app.INFO_HEAD_H) }) { mut v =>
+            put(mut v, "Backlinks", 16.0, 20.0, 120.0, 13.0, 2, SOFT)
+            let count = "${s.backs.len()}"
+            let cw = v.measure_text(count, ui.Font.sized(12.5, 0))
+            put(mut v, count, w - 18.0 - cw, 20.0, cw, 12.5, 0, MUTED)
+        }
+        let n = s.backs.len()
+        let view_h = s.backs_view_h()
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("backs", ui.Box { w: .Fill, h: fixed(view_h), style: clip }) { mut v =>
+            if n == 0 {
+                put(mut v, "No other note links here.", 16.0, 12.0, w, 12.5, 0, MUTED)
+            }
+            let at = window_of(n, vault.app.BACK_H, s.backs_y, view_h)
+            v.list("list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                for i in at.first..at.end {
+                    let style = v.style(press(0.0))
+                    v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.BACK_H), style }) { mut v =>
+                        let name = fit(mut v, s.backs[i].name, w - 44.0, 13.0, 1)
+                        put(mut v, name, 16.0, 16.0, w - 44.0, 13.0, 1, TEXT)
+                        two_lines(mut v, s.backs[i].text, 16.0, 35.0, w - 44.0)
+                    }
+                    opens(mut v, s.backs[i].path, .Some(s.backs[i].line))
+                }
+            }
+            track(mut v, "bar", .Backs, s.backs_y, n.to_f32() * vault.app.BACK_H + 12.0, view_h)
+        }
+        wheel(mut v, .Backs)
+        let tags = s.note_tags()
+        v.col("tags", ui.Box { w: .Fill, h: fixed(s.tags_h()) }) { mut v =>
+            fill(mut v, 16.0, 0.0, w - 32.0, 1.0, rgb(LINE))
+            put(mut v, "Tags", 16.0, 24.0, 100.0, 13.0, 2, SOFT)
+            if tags.is_empty() { put(mut v, "This note has no tags.", 16.0, 52.0, w, 12.5, 0, MUTED) }
+            v.spacer("gap", .Fill, fixed(44.0))
+            for i in 0..std.num.min(tags.len(), 6) {
+                let label = fit(mut v, "#${tags[i]}", w - 60.0, 12.5, 1)
+                let tw = v.measure_text(label, ui.Font.sized(12.5, 1))
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v =>
+                    let style = v.style(press(12.0, .Some(tint(RED, 0.14))))
+                    v.col("chip", box_of(tw + 20.0, 24.0, style)) { mut v => put(mut v, label, 10.0, 12.0, tw, 12.5, 1, LINK) }
+                    v.on_click(.Filter(tags[i].clone()))
+                }
+            }
+        }
+    }
+}
+
+/// A short excerpt over two lines, broken at a space.
+priv fn two_lines(mut v: ui.View<vault.app.Msg>, text: str, x: f32, y: f32, w: f32) {
+    let font = ui.Font.sized(12.0, 0)
+    let full = v.measure_text(text, font)
+    if full <= w || full <= 0.0 { put(mut v, text, x, y, w, 12.0, 0, MUTED); return }
+    let guess = std.text.floor_char_boundary(text, std.num.min((text.len().to_f32() * w * 0.96 / full).to_u64(), text.len()))
+    let cut = std.text.rfind(text[0..guess], " ") ?? guess
+    put(mut v, text[0..cut], x, y, w, 12.0, 0, MUTED)
+    let tail: str = text[cut..text.len()].clone()
+    let rest = fit(mut v, tail.trim(), w, 12.0, 0)
+    put(mut v, rest, x, y + 17.0, w, 12.0, 0, MUTED)
+}
+
+/// `5000` as `5,000`.
+pub fn grouped(n: u64) -> str {
+    let raw = "$n"
+    let out = ""
+    for i in 0..raw.len() {
+        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(",") }
+        out.push(raw[i..i + 1])
+    }
+    out
+}
+
+/// Milliseconds with one decimal below 100 and none above.
+pub fn ms(x: f64) -> str {
+    if x >= 100.0 { return "${grouped((x + 0.5).to_u64())} ms" }
+    let tenths = (x * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10} ms"
+}
+
+priv fn status(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let h = vault.app.STATUS_H
+    let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
+    v.row("status", ui.Box { w: .Fill, h: fixed(h), style: back }) { mut v =>
+        fill(mut v, 0.0, 0.0, s.w, 1.0, rgb(LINE))
+        let font = ui.Font.sized(12.0, 0)
+        let x: f32 = 16.0
+        if !s.root.is_empty() {
+            let parts: Vec<str> = ["${grouped(s.ix.len())} notes"]
+            parts.push(if s.loading { "Reading\u{2026}" } else { "Indexed in ${ms(s.index_ms)}" })
+            if s.search_ms is .Some(t) { parts.push("Search ${ms(t)}") }
+            if s.ram_mb > 0 { parts.push("${s.ram_mb} MB RAM") }
+            for p in parts {
+                let w = v.measure_text(p, font)
+                put(mut v, p, x, h / 2.0, w, 12.0, 0, MUTED)
+                x += w + 20.0
+            }
+        }
+        let right = s.w - 16.0
+        if !s.tabs.is_empty() {
+            let t = s.active
+            let label = if s.tabs[t].mode == .Read { "${grouped(s.tabs[t].words)} words" } else {
+                let (from, _to) = vault.edit.line_bounds(s.tabs[t].buf.text, s.tabs[t].buf.caret)
+                let line = std.bytes.count_byte(s.tabs[t].buf.text[0..from], '\n') + 1
+                "Ln $line, Col ${vault.edit.cols_between(s.tabs[t].buf.text, from, s.tabs[t].buf.caret) + 1}"
+            }
+            let w = v.measure_text(label, font)
+            put(mut v, label, right - w, h / 2.0, w, 12.0, 0, MUTED)
+            right -= w + 20.0
+            let state = if s.tabs[t].read_only { "Read-only" } else if s.tabs[t].dirty { "Unsaved" } else { "Saved" }
+            let sw = v.measure_text(state, font)
+            put(mut v, state, right - sw, h / 2.0, sw, 12.0, 0, if s.tabs[t].dirty { LINK } else { MUTED })
+            right -= sw + 20.0
+        }
+        if !s.note.is_empty() && right > x + 60.0 {
+            let shown = fit(mut v, s.note, right - x, 12.0, 0)
+            let w = v.measure_text(shown, font)
+            put(mut v, shown, right - w, h / 2.0, w, 12.0, 0, if s.note_bad { LINK } else { SOFT })
+        }
+    }
+}
+
+/// The dimmed window behind a card. A click outside the card closes it.
+priv fn scrim(mut v: ui.View<vault.app.Msg>) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(tint(0x000000, 0.5)) })
+}
+
+priv fn card(mut v: ui.View<vault.app.Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, radius: 12.0, bg: .Some(rgb(SURFACE)), border: .Some(rgb(0x34373e)), border_w: 1.0
+        shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
+    })
+}
+
+priv fn over(st: ui.Style) -> ui.Style { ui.Style { overlay: true, blocks_input: false, ..st } }
+
+priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let w = std.num.min(s.w - 60.0, 640.0)
+    let back = scrim(mut v)
+    let n = s.results.hits.len()
+    let shown = std.num.min(n, vault.app.HITS_SHOWN)
+    let query: str = s.palette.clone() ?? ""
+    v.col("palette", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 84.0 }, style: back }) { mut v =>
+        let style = card(mut v)
+        v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
+            let plain = v.style(ui.Style { overlay: true, color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
+            v.field("query", "Search names, text and #tags", query, ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
+            v.on_key(.Down, ui.Mods {}, .Step(1))
+            v.on_key(.Up, ui.Mods {}, .Step(-1))
+            v.on_key(.PageDown, ui.Mods {}, .Step(8))
+            v.on_key(.PageUp, ui.Mods {}, .Step(-8))
+            v.on_key(.Enter, ui.Mods {}, .PickHere(false))
+            v.on_key(.Enter, ui.Mods { cmd: true }, .PickHere(true))
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+            let rule = v.style(ui.Style { overlay: true, bg: .Some(rgb(0x34373e)) })
+            v.rect("rule", ui.Box { w: .Fill, h: fixed(1.0), style: rule })
+            let first = if s.sel < shown { 0 } else { std.num.min(s.sel + 1, n) - shown }
+            v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                for i in first..first + shown { hit_row(s, mut v, i, w - 12.0) }
+                if n == 0 { no_hits(s, mut v, query, w - 12.0) }
+            }
+            wheel_steps(mut v)
+            let foot = v.style(ui.Style { overlay: true, bg: .Some(rgb(0x191b1f)) })
+            v.row("foot", ui.Box { w: .Fill, h: fixed(32.0), style: foot }) { mut v =>
+                let took = if s.search_ms is .Some(t) && !query.trim().is_empty() { " in ${ms(t)}" } else { "" }
+                let label = if query.trim().is_empty() { "${grouped(s.ix.len())} notes" } else { "${grouped(s.results.total)} matches$took" }
+                put(mut v, label, 18.0, 16.0, 300.0, 12.0, 0, SOFT)
+                let help = "Enter opens, Ctrl+Enter in a new tab"
+                let hw = v.measure_text(help, ui.Font.sized(12.0, 0))
+                put(mut v, help, w - 18.0 - hw, 16.0, hw, 12.0, 0, MUTED)
+            }
+        }
+        v.on_click(.Idle)
+    }
+    v.on_click(.Escape)
+}
+
+priv fn wheel_steps(mut v: ui.View<vault.app.Msg>) {
+    v.on_input { move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => if dy > 0.0 { .Send(.Step(1)) } else if dy < 0.0 { .Send(.Step(-1)) } else { .Take }
+        _ => .Pass
+    } }
+}
+
+/// One result: the note, its folder and the line that matched.
+priv fn hit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f32) {
+    let h = s.results.hits[i]
+    let note = h.note.to_u64()
+    if note >= s.ix.len() { return }
+    let on = i == s.sel
+    let base = if on { press(7.0, .Some(tint(RED, 0.18))) } else { press(7.0) }
+    let style = v.style(over(base))
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.HIT_H), style }) { mut v =>
+        let dir = vault.path.folder(s.ix.notes[note].path)
+        let side = if dir.is_empty() { 0.0 } else { w * 0.34 }
+        let name = fit(mut v, s.ix.notes[note].name, w - side - 36.0, 14.0, 1)
+        lit(mut v, name, s.results.terms, 14.0, 16.0, w - side, 14.0, 1, TEXT)
+        if side > 0.0 {
+            let shown = fit(mut v, dir, side - 16.0, 12.0, 0)
+            let dw = v.measure_text(shown, ui.Font.sized(12.0, 0))
+            put(mut v, shown, w - 14.0 - dw, 16.0, dw, 12.0, 0, MUTED)
+        }
+        let line = vault.index.line_at(s.ix.notes[note].text, h.line)
+        let text = excerpt(line, s.results.terms)
+        let shown = fit(mut v, text, w - 32.0, 12.5, 0)
+        lit(mut v, shown, s.results.terms, 14.0, 35.0, w - 28.0, 12.5, 0, if on { SOFT } else { MUTED })
+    }
+    v.on_click(.Pick { at: i, fresh: false })
+    v.on_input { move e => match e.kind {
+        .Down { button: .Middle, clicks: _ } => .Send(.Pick { at: i, fresh: true })
+        .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Pick { at: i, fresh: true }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+/// `line` from a little before its first match, so the match is always on screen.
+priv fn excerpt(line: str, terms: Vec<str>) -> str {
+    for t in terms {
+        if vault.search.find_in_line(line, t) is .Some((a, _z)) {
+            if a <= 48 { return line.clone() }
+            let near = std.text.floor_char_boundary(line, a - 32)
+            let from = std.bytes.find_byte(line, near, a, ' ')
+            let start = if from < a { from + 1 } else { near }
+            return "\u{2026}${line[start..line.len()]}"
+        }
+    }
+    line.clone()
+}
+
+/// Text with every search term marked behind it.
+priv fn lit(mut v: ui.View<vault.app.Msg>, text: str, terms: Vec<str>, x: f32, mid: f32, w: f32, size: f32, face: u8, color: u32) {
+    let font = ui.Font.sized(size, face)
+    for t in terms {
+        if vault.search.find_in_line(text, t) is .Some((a, z)) {
+            let x0 = v.measure_text(text[0..a], font)
+            let x1 = v.measure_text(text[0..z], font)
+            fill(mut v, x + x0 - 1.0, mid - size * 0.68, x1 - x0 + 2.0, size * 1.36, tint(RED, 0.42), 3.0)
+        }
+    }
+    put(mut v, text, x, mid, w, size, face, color)
+}
+
+priv fn no_hits(s: vault.app.State, mut v: ui.View<vault.app.Msg>, query: str, w: f32) {
+    if query.trim().is_empty() { return }
+    let style = v.style(over(press(7.0, .Some(tint(RED, 0.18)))))
+    if s.new_name() is .Some(rel) {
+        v.row("create", ui.Box { w: .Fill, h: fixed(vault.app.HIT_H), style }) { mut v =>
+            let name = fit(mut v, "Create $rel", w - 32.0, 14.0, 1)
+            put(mut v, name, 14.0, 16.0, w - 32.0, 14.0, 1, TEXT)
+            put(mut v, "Nothing matches. Press Enter to start this note.", 14.0, 35.0, w - 32.0, 12.5, 0, SOFT)
+        }
+        v.on_click(.PickHere(false))
+    } else {
+        let bare = v.style(over(ui.Style {}))
+        v.row("nothing", ui.Box { w: .Fill, h: fixed(40.0), style: bare }) { mut v =>
+            put(mut v, "Nothing matches.", 14.0, 20.0, w - 32.0, 13.0, 0, SOFT)
+        }
+    }
+}
+
+priv fn dialog(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let back = scrim(mut v)
+    v.col("dialog", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 150.0 }, style: back }) { mut v =>
+        let style = card(mut v)
+        v.col("card", ui.Box { w: fixed(460.0), h: .Hug, gap: 14.0, pad: ui.Insets.all(22.0), style }) { mut v =>
+            let head = v.style(ui.Style { overlay: true, font: ui.Font.sized(16.0, 2), color: .Some(rgb(TEXT)) })
+            let text = v.style(ui.Style { overlay: true, font: ui.Font.sized(13.5, 0), color: .Some(rgb(SOFT)) })
+            match s.dialog {
+                .None => {}
+                .Name { from, text: value, error } => {
+                    v.text("head", if from is .Some(_) { "Rename note" } else { "New note" }, head)
+                    let field = v.style(ui.Style { overlay: true, ..field_style() })
+                    v.field("name", "Name, with folders if you like", value, ui.FieldSpec { w: .Fill, h: fixed(36.0), style: field }, { move t => .Name(t) })
+                    v.on_key(.Enter, ui.Mods {}, .NameOk)
+                    v.on_key(.Escape, ui.Mods {}, .Escape)
+                    let red = v.style(ui.Style { overlay: true, font: ui.Font.sized(13.0, 0), color: .Some(rgb(LINK)) })
+                    let hint = if from is .Some(_) { "Links to this note are updated in the other notes." } else { "Use a slash to put it in a folder: Projects/Ideas" }
+                    if error.is_empty() { v.text("hint", hint, text) } else { v.text("error", error, red) }
+                    buttons(mut v, if from is .Some(_) { "Rename" } else { "Create" }, .NameOk, .None)
+                }
+                .Unsaved(path) => {
+                    v.text("head", if path is .Some(_) { "Save changes?" } else { "Save changes before closing?" }, head)
+                    let what = if path is .Some(p) { "${vault.path.stem(p)} has changes that are not on disk." } else { "${s.dirty_tabs()} open notes have changes that are not on disk." }
+                    v.text("text", what, text)
+                    buttons(mut v, "Save", .Answer(.Save), .Some("Discard"), .Answer(.Discard))
+                }
+                .Conflict(path) => {
+                    v.text("head", "This note changed on disk", head)
+                    v.text("text", "Another program wrote ${vault.path.stem(path)} after you opened it. Nothing was saved yet.", text)
+                    buttons(mut v, "Use the version on disk", .Answer(.Reload), .Some("Overwrite it"), .Answer(.Overwrite))
+                }
+            }
+        }
+        v.on_click(.Idle)
+    }
+    v.on_click(.Escape)
+}
+
+/// Cancel, an optional second choice and the main one.
+priv fn buttons(mut v: ui.View<vault.app.Msg>, main: str, move msg: vault.app.Msg, other: Option<str>, move second: vault.app.Msg = .Idle) {
+    let font = ui.Font.aligned(13.0, 1, .Center)
+    let plain = v.style(ui.Style { overlay: true, font, color: .Some(rgb(TEXT)), ..press(7.0, .Some(rgb(RAISED))) })
+    let red = v.style(ui.Style {
+        overlay: true, font, color: .Some(rgb(0xffffff)), radius: 7.0
+        bg: .Some(rgb(RED)), hover_bg: .Some(rgb(0xf04a4d)), pressed_bg: .Some(rgb(0xc92f32))
+    })
+    v.row("buttons", ui.Box { w: .Fill, h: fixed(34.0), gap: 8.0, justify: .End }) { mut v =>
+        v.button_box("cancel", "Cancel", fixed(80.0), fixed(34.0), plain, .Answer(.Cancel))
+        if other is .Some(label) {
+            let w = v.measure_text(label, font) + 32.0
+            v.button_box("other", label, fixed(w), fixed(34.0), plain, move second)
+        }
+        let w = v.measure_text(main, font) + 36.0
+        v.button_box("main", main, fixed(w), fixed(34.0), red, move msg)
+    }
+}
