@@ -379,3 +379,21 @@ test "the editor shows the note formatted and opens the block that is clicked" {
         assert d.s.tabs[0].live.from == 0 && d.s.tabs[0].live.to >= d.s.tabs[0].buf.selection().1
     }
 }
+
+test "the task list opens from the window and its boxes can be clicked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        press(mut d, .Char('t'), CTRL)
+        assert d.s.tasks is .Some(b) && b.rows.len() == 2
+        let (w, _h) = d.s.graph_size()
+        let col = std.num.min(w - 48.0, 760.0)
+        let left = d.s.panes().side + std.num.max((w - col) / 2.0, 24.0)
+        let row = vault.app.TABS_H + vault.app.BAR_H + vault.app.TASK_H + vault.app.TASK_H / 2.0
+        click(mut d, left + 11.0, row)
+        assert d.s.tasks is .Some(b) && b.open == 0 && b.done == 1
+        click(mut d, left + 120.0, row)
+        assert d.s.tasks is .None && d.s.active_path() == "Home.md"
+    }
+}
