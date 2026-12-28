@@ -1,0 +1,960 @@
+/// What the app knows and how each message changes it. Nothing here touches the disk or the
+/// window: work for them is queued in `State.jobs` and done by `vault.work`.
+namespace vault.app
+
+pub const EDIT_PT: f32 = 14.0
+pub const ROW_H: f32 = 24.0
+pub const PAD_X: f32 = 32.0
+pub const PAD_TOP: f32 = 22.0
+pub const PAD_END: f32 = 120.0
+pub const TREE_H: f32 = 28.0
+pub const BACK_H: f32 = 66.0
+pub const HIT_H: f32 = 50.0
+pub const HITS_SHOWN: u64 = 9
+pub const SIDE_W: f32 = 264.0
+pub const INFO_W: f32 = 272.0
+pub const TABS_H: f32 = 40.0
+pub const BAR_H: f32 = 40.0
+pub const FIND_H: f32 = 42.0
+pub const STATUS_H: f32 = 28.0
+pub const SIDE_HEAD_H: f32 = 128.0
+pub const INFO_HEAD_H: f32 = 40.0
+priv const TEXT_MAX: f32 = 740.0
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Read, Write, Split }
+
+@derive(Copy, Eq, Show)
+pub enum Side { Files, Tags }
+
+@derive(Copy, Eq, Show)
+pub enum Area { Tree, Edit, Read, Backs }
+
+@derive(Eq, Show)
+pub enum Op {
+    Insert { text: str }
+    Newline
+    Backspace { word: bool }
+    Delete { word: bool }
+    Indent { out: bool }
+    Go { motion: vault.edit.Motion, extend: bool }
+    All
+    Undo
+    Redo
+    Copy
+    Cut
+    Paste
+    Mark { mark: str }
+    Press { x: f32, y: f32, clicks: u32, extend: bool }
+    Drag { x: f32, y: f32 }
+    Release
+}
+
+@derive(Copy, Eq, Show)
+pub enum Choice { Save, Discard, Cancel, Overwrite, Reload }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Window { w: f32, h: f32 }
+    Idle
+    Grab
+    Close
+    PickFolder
+    OpenVault { root: str }
+    Rescan
+    Open { path: str, fresh: bool, line: Option<u32> }
+    Link { at: u32, fresh: bool }
+    Tab { at: u64 }
+    CloseTab { at: u64 }
+    CloseActive
+    NextTab { back: bool }
+    Back
+    Forward
+    SetMode { mode: Mode }
+    ToggleMode
+    Save
+    ToggleSide
+    ToggleInfo
+    ShowSide { side: Side }
+    Fold { path: str }
+    Filter { tag: str }
+    ClearFilter
+    Scroll { area: Area, by: f32 }
+    ScrollTo { area: Area, part: f32 }
+    ReadKey { by: f32 }
+    Palette
+    Query { text: str }
+    Step { by: i64 }
+    Pick { at: u64, fresh: bool }
+    PickHere { fresh: bool }
+    Escape
+    Find
+    FindText { text: str }
+    FindNext { back: bool }
+    NewNote
+    Rename
+    Name { text: str }
+    NameOk
+    Answer { choice: Choice }
+    Edit { op: Op }
+}
+
+@derive(Eq, Show)
+pub enum Job {
+    PickFolder
+    Load { root: str }
+    Read { path: str, fresh: bool, line: Option<u32>, visit: bool }
+    Save { path: str, force: bool }
+    Create { path: str, text: str }
+    Rename { from: str, to: str }
+    Reload { path: str }
+    Url { url: str }
+    Copy { text: str }
+    Paste
+    Search
+    Quit
+}
+
+pub enum Dialog {
+    None
+    /// Unsaved text in tab `path`, or in several tabs when the window is closing.
+    Unsaved { path: Option<str> }
+    /// `path` changed on disk since it was opened.
+    Conflict { path: str }
+    Name { from: Option<str>, text: str, error: str }
+}
+
+/// What a derived view was built from, so it is only rebuilt when that changes.
+@derive(Copy, Eq)
+priv struct Stamp { rev: u64 = 0, with: u64 = 0, w: f32 = 0.0, read: bool = false }
+
+priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
+
+pub struct Find {
+    pub text: str = ""
+    pub hits: Vec<(u64, u64)> = []
+    pub at: u64 = 0
+    priv key: Stamp = Stamp {}
+}
+
+pub struct Tab {
+    pub path: str
+    pub buf: vault.edit.Buffer
+    pub saved: str
+    pub dirty: bool = false
+    pub crlf: bool = false
+    pub bom: bool = false
+    pub read_only: bool = false
+    pub stamp: u64 = 0
+    pub mode: Mode = .Read
+    pub edit_y: f32 = 0.0
+    pub read_y: f32 = 0.0
+    pub rows: Vec<vault.edit.Row> = []
+    /// Whether each source line is inside a code fence or the frontmatter.
+    pub fenced: Vec<bool> = []
+    pub page: vault.page.Page = vault.page.Page {}
+    pub words: u64 = 0
+    priv rows_key: Stamp = Stamp {}
+    priv page_key: Stamp = Stamp {}
+    /// Source offset to bring into view once laid out.
+    priv jump: Option<u64> = .None
+}
+
+pub enum Node {
+    Folder { path: str, depth: u64, open: bool }
+    Note { path: str, depth: u64 }
+}
+
+pub struct Back { pub path: str, pub name: str, pub line: u32, pub text: str }
+
+pub struct State {
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub root: str = ""
+    pub loading: bool = false
+    pub ix: vault.index.Index = vault.index.build([], [])
+    /// Grows whenever `ix` changes.
+    pub ix_rev: u64 = 1
+    pub index_ms: f64 = 0.0
+    pub search_ms: Option<f64> = .None
+    pub ram_mb: u64 = 0
+    pub skipped: u64 = 0
+    pub tabs: Vec<Tab> = []
+    pub active: u64 = 0
+    pub side: Side = .Files
+    pub side_open: bool = true
+    pub info_open: bool = true
+    pub opened: std.Set<str> = std.Set.new()
+    pub filter: Option<str> = .None
+    pub tree: Vec<Node> = []
+    pub tree_y: f32 = 0.0
+    pub backs: Vec<Back> = []
+    pub backs_y: f32 = 0.0
+    pub palette: Option<str> = .None
+    pub results: vault.search.Results = vault.search.Results {}
+    pub sel: u64 = 0
+    pub find: Option<Find> = .None
+    pub dialog: Dialog = .None
+    pub note: str = ""
+    pub note_bad: bool = false
+    pub drag: bool = false
+    /// Width of one editor column, measured from the font.
+    pub cell: f32 = 7.7
+    pub jobs: Vec<Job> = []
+    pub past: Vec<str> = []
+    pub past_at: u64 = 0
+    /// Give the editor the keyboard once it is on screen.
+    pub grab: bool = false
+    /// The window may close.
+    pub done: bool = false
+    priv tree_key: Listed = Listed {}
+    priv folds: u64 = 0
+    priv backs_key: Listed = Listed {}
+    /// Bring the caret back into view after the next layout.
+    priv reveal: bool = false
+}
+
+pub fn State.new() -> State { State {} }
+
+/// Sizes of the panes for the current window.
+@derive(Copy)
+pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, pub read: f32, pub h: f32 }
+
+pub fn State.panes(s: State) -> Panes {
+    let side = if s.side_open { SIDE_W } else { 0.0 }
+    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() { INFO_W } else { 0.0 }
+    let body = std.num.max(s.w - side - info, 160.0)
+    let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
+    let find = if s.find is .Some(_) { FIND_H } else { 0.0 }
+    let h = std.num.max(s.h - TABS_H - BAR_H - STATUS_H - find, 60.0)
+    match mode {
+        .Read => Panes { side, info, body, edit: 0.0, read: body, h }
+        .Write => Panes { side, info, body, edit: body, read: 0.0, h }
+        .Split => Panes { side, info, body, edit: (body / 2.0).floor(), read: body - (body / 2.0).floor(), h }
+    }
+}
+
+/// Left edge and width of the text column in a preview `w` wide.
+pub fn column(w: f32) -> (f32, f32) {
+    let room = std.num.max(w - PAD_X * 2.0, 80.0)
+    let width = std.num.min(room, TEXT_MAX)
+    (std.num.max((w - width) / 2.0, 0.0).floor(), width)
+}
+
+pub fn Tab.edit_h(t: Tab) -> f32 { t.rows.len().to_f32() * ROW_H + PAD_TOP + PAD_END }
+pub fn Tab.read_h(t: Tab) -> f32 { t.page.h + PAD_TOP + PAD_END }
+
+pub fn State.tree_view_h(s: State) -> f32 {
+    let chip = if s.filter is .Some(_) { 36.0 } else { 0.0 }
+    std.num.max(s.h - SIDE_HEAD_H - STATUS_H - chip, 40.0)
+}
+
+/// Rows the sidebar list holds.
+pub fn State.tree_len(s: State) -> u64 { if s.side == .Tags && s.filter is .None { s.ix.tags.len() } else { s.tree.len() } }
+
+pub fn State.say(mut s: State, move text: str, bad: bool = false) {
+    s.note = move text
+    s.note_bad = bad
+}
+
+pub fn State.tab_of(s: State, path: str) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].path == path { return .Some(i) } }
+    .None
+}
+
+priv fn clamp(x: f32, most: f32) -> f32 { std.num.max(std.num.min(x, most), 0.0) }
+
+pub fn State.active_path(s: State) -> str { if s.tabs.is_empty() { "" } else { s.tabs[s.active].path.clone() } }
+
+priv fn State.visit(mut s: State, path: str) {
+    let at = s.past_at
+    if at < s.past.len() && s.past[at] == path { return }
+    // A new visit drops whatever Forward could still reach.
+    while s.past.len() > at + 1 { let _ = s.past.pop() catch { NotFound {} => "" } }
+    s.past.push(path.clone())
+    if s.past.len() > 200 { let _ = s.past.remove(0) catch { NotFound {} => "" } }
+    s.past_at = s.past.len() - 1
+}
+
+/// Shows `path`, reading it first unless a tab already has it.
+pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool) {
+    s.palette = .None
+    s.reveal_in_tree(path)
+    if s.tab_of(path) is .Some(i) {
+        s.active = i
+        if line is .Some(n) { s.tabs[i].jump_to(n) }
+        if visit { s.visit(path) }
+        return
+    }
+    s.jobs.push(.Read { path: path.clone(), fresh, line, visit })
+}
+
+priv fn Tab.jump_to(mut t: Tab, line: u32) {
+    let at: u64 = 0
+    let n = t.buf.text.len()
+    for _ in 0..line.to_u64() {
+        at = std.bytes.find_byte(t.buf.text, at, n, '\n') + 1
+        if at > n { return }
+    }
+    t.jump = .Some(at)
+    t.buf.place(at, false)
+}
+
+/// A note arrived from disk.
+pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, line: Option<u32>, visit: bool, mode: Option<Mode>) {
+    let keep: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
+    let t = Tab {
+        path: path.clone(), buf: vault.edit.Buffer.new(d.text.clone()), saved: d.text.clone()
+        crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp, mode: mode ?? keep
+    }
+    if line is .Some(n) { t.jump_to(n) }
+    if s.tabs.is_empty() {
+        s.tabs.push(move t)
+        s.active = 0
+    } else if fresh || s.tabs[s.active].dirty {
+        s.active += 1
+        s.tabs.insert(s.active, move t) catch { NotFound {} => {} }
+    } else { s.tabs[s.active] = move t }
+    if visit { s.visit(path) }
+}
+
+/// Opens every folder above `path` so its row can show.
+priv fn State.reveal_in_tree(mut s: State, path: str) {
+    let dir = vault.path.folder(path)
+    while !dir.is_empty() {
+        if s.opened.insert(dir.clone()) { s.folds += 1 }
+        dir = vault.path.folder(dir)
+    }
+}
+
+/// A vault finished loading: everything about the old one goes away.
+pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
+    let same = s.root == root
+    s.loading = false
+    s.skipped = got.skipped.len()
+    s.index_ms = (got.list_ns + got.read_ns + got.link_ns).to_f64() / 1.0e6
+    s.ix = move got.index
+    s.ix_rev += 1
+    s.say(if s.skipped > 0 { "${s.skipped} files could not be read" } else { "" }, true)
+    if same { return }
+    s.root = root.clone()
+    s.tabs.clear()
+    s.active = 0
+    s.past.clear()
+    s.past_at = 0
+    s.opened = std.Set.new()
+    s.filter = .None
+    s.find = .None
+    s.dialog = .None
+    s.tree_y = 0.0
+    if s.ix.len() == 0 { return }
+    let first: u64 = 0
+    for i in 0..s.ix.len() {
+        if s.ix.notes[i].path.contains("/") { continue }
+        let name: str = s.ix.notes[i].name_fold.clone()
+        if name == "home" || name == "index" || name == "readme" || name == "inicio" { first = i; break }
+    }
+    let path = s.ix.notes[first].path.clone()
+    s.open(path, false, .None, true)
+}
+
+pub fn State.close_tab(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    let _ = s.tabs.remove(at) catch { NotFound {} => return }
+    if s.active > at || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
+}
+
+priv fn State.ask_close(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    if s.tabs[at].dirty {
+        s.active = at
+        s.dialog = .Unsaved(.Some(s.tabs[at].path.clone()))
+    } else { s.close_tab(at) }
+}
+
+pub fn State.dirty_tabs(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.tabs { if t.dirty { n += 1 } }
+    n
+}
+
+/// Keys of the fields the app focuses, as `vault.view` nests them.
+priv fn center_id() -> ui.Id { ui.key("root").child("frame").child("main").child("center") }
+priv fn editor_id() -> ui.Id { center_id().child("panes").child("editor") }
+priv fn find_id() -> ui.Id { center_id().child("find").child("text") }
+priv fn query_id() -> ui.Id { ui.key("root").child("palette").child("card").child("query") }
+priv fn name_id() -> ui.Id { ui.key("root").child("dialog").child("card").child("name") }
+
+/// Follows link `at` of the note on screen.
+priv fn State.follow(mut s: State, at: u32, fresh: bool) {
+    if s.tabs.is_empty() { return }
+    let t = s.active
+    let i = at.to_u64()
+    if i >= s.tabs[t].page.targets.len() { return }
+    match s.tabs[t].page.targets[i].clone() {
+        .Tag(name) => s.filter_by(name)
+        .Web(url) => s.jobs.push(.Url(url))
+        .Task(at) => s.toggle_task(at)
+        .Note(name) => s.go(name, fresh)
+    }
+}
+
+priv fn State.filter_by(mut s: State, move name: str) {
+    s.filter = .Some(move name)
+    s.side = .Tags
+    s.side_open = true
+    s.tree_y = 0.0
+}
+
+/// Opens the note `name` links to, or creates it when there is none.
+priv fn State.go(mut s: State, name: str, fresh: bool) {
+    let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
+    if s.ix.resolve(name, from) is .Some(id) {
+        let path = s.ix.notes[id.to_u64()].path.clone()
+        s.open(path, fresh, .None, true)
+        return
+    }
+    if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "" }) }
+    else { s.say("\"$name\" is not a name a note can have", true) }
+}
+
+priv fn State.toggle_task(mut s: State, at: u64) {
+    let i = s.active
+    if s.tabs[i].read_only || at + 2 >= s.tabs[i].buf.text.len() { return }
+    let b = s.tabs[i].buf.text.byte(at + 1)
+    if s.tabs[i].buf.text.byte(at) != '[' || s.tabs[i].buf.text.byte(at + 2) != ']' { return }
+    s.tabs[i].buf.replace(at + 1, at + 2, if b == ' ' { "x" } else { " " })
+    s.tabs[i].touch()
+}
+
+/// Replaces the text with what is on disk now.
+pub fn Tab.take(mut t: Tab, move d: vault.disk.Doc) {
+    let at = std.num.min(t.buf.caret, d.text.len())
+    let rev = t.buf.rev
+    t.buf = vault.edit.Buffer.new(d.text.clone())
+    t.buf.rev = rev + 1
+    t.buf.place(at, false)
+    t.saved = d.text.clone()
+    t.dirty = false
+    t.crlf = d.crlf
+    t.bom = d.bom
+    t.read_only = d.read_only
+    t.stamp = d.stamp
+}
+
+pub fn State.paste(mut s: State, text: str) { s.edit(.Insert(text.clone())) }
+
+pub fn Tab.touch(mut t: Tab) { t.dirty = t.buf.text != t.saved }
+
+priv fn cols_for(s: State) -> u64 {
+    let room = s.panes().edit - PAD_X * 2.0
+    if room < s.cell * 8.0 { 8 } else { (room / s.cell).to_u64() }
+}
+
+priv fn Tab.rewrap(mut t: Tab, cols: u64) {
+    let key = Stamp { rev: t.buf.rev + 1, with: cols }
+    if t.rows_key == key { return }
+    if t.rows_key.rev != key.rev || t.fenced.is_empty() { t.fenced = fences(t.buf.text) }
+    t.rows = vault.edit.wrap(t.buf.text, cols)
+    t.rows_key = key
+}
+
+priv fn fences(text: str) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let head = vault.scan.body_start(text)
+    let at: u64 = 0
+    let mark: u8 = 0
+    let n = text.len()
+    loop {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let i = at
+        while i < end && text.byte(i) == ' ' { i += 1 }
+        let b: u8 = if i + 2 < end { text.byte(i) } else { 0 }
+        let fence = (b == '`' || b == '~') && text.byte(i + 1) == b && text.byte(i + 2) == b && at >= head
+        out.push(mark != 0 || fence || at < head)
+        if fence { if mark == 0 { mark = b } else if mark == b { mark = 0 } }
+        if end >= n { break }
+        at = end + 1
+    }
+    out
+}
+
+/// The text offset under a point of the editor pane.
+priv fn Tab.offset_at(t: Tab, x: f32, y: f32, cell: f32) -> u64 {
+    if t.rows.is_empty() { return 0 }
+    let down = (y + t.edit_y - PAD_TOP) / ROW_H
+    if down < 0.0 { return 0 }
+    let r = down.to_u64()
+    if r >= t.rows.len() { return t.buf.text.len() }
+    let col = std.num.max((x - PAD_X) / cell + 0.5, 0.0).to_u64()
+    vault.edit.at_col(t.buf.text, t.rows[r].start, t.rows[r].end, col)
+}
+
+priv fn State.edit(mut s: State, move op: Op) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let cell = s.cell
+    let cols = cols_for(s)
+    if s.tabs[i].mode == .Read { return }
+    s.tabs[i].rewrap(cols)
+    let rev = s.tabs[i].buf.rev
+    let page_rows = std.num.max((s.panes().h / ROW_H).to_i64() - 2, 1)
+    s.reveal = true
+    let writes = match op {
+        .Insert(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Undo | .Redo | .Cut | .Paste | .Mark(_) => true
+        _ => false
+    }
+    if writes && s.tabs[i].read_only {
+        s.say("This file is not UTF-8 text, so it opens read-only", true)
+        return
+    }
+    match move op {
+        .Go { motion, extend } => {
+            let m: vault.edit.Motion = match motion { .Page(r) => .Page(r * page_rows), _ => motion }
+            let rows = std.mem.replace(mut s.tabs[i].rows, [])
+            s.tabs[i].buf.move_caret(m, extend, rows)
+            s.tabs[i].rows = move rows
+        }
+        .All => { s.tabs[i].buf.select_all(); s.reveal = false }
+        .Copy => if s.tabs[i].buf.has_selection() { s.jobs.push(.Copy(s.tabs[i].buf.selected())) }
+        .Press { x, y, clicks, extend } => {
+            let at = s.tabs[i].offset_at(x, y, cell)
+            if clicks == 2 { s.tabs[i].buf.select_word(at) }
+            else if clicks >= 3 { s.tabs[i].buf.select_line(at) }
+            else { s.tabs[i].buf.place(at, extend); s.drag = true }
+            s.reveal = false
+        }
+        .Drag { x, y } => if s.drag {
+            let at = s.tabs[i].offset_at(x, y, cell)
+            s.tabs[i].buf.place(at, true)
+        }
+        .Release => { s.drag = false; s.reveal = false }
+        .Insert(text) => s.tabs[i].buf.insert(text.replace("\r\n", "\n"))
+        .Newline => s.tabs[i].buf.newline()
+        .Backspace(word) => s.tabs[i].buf.backspace(word)
+        .Delete(word) => s.tabs[i].buf.delete(word)
+        .Indent(out) => s.tabs[i].buf.indent(out)
+        .Undo => { let _ = s.tabs[i].buf.undo_step() }
+        .Redo => { let _ = s.tabs[i].buf.redo_step() }
+        .Cut => if s.tabs[i].buf.has_selection() {
+            s.jobs.push(.Copy(s.tabs[i].buf.selected()))
+            s.tabs[i].buf.insert("")
+        }
+        .Paste => s.jobs.push(.Paste)
+        .Mark(mark) => s.tabs[i].buf.toggle_mark(mark)
+    }
+    if s.tabs[i].buf.rev != rev {
+        s.tabs[i].touch()
+        s.tabs[i].rewrap(cols)
+        if s.note_bad { s.say("") }
+    }
+}
+
+priv fn State.scroll(mut s: State, area: Area, by: f32) {
+    let p = s.panes()
+    match area {
+        .Tree => s.tree_y = clamp(s.tree_y + by, s.tree_len().to_f32() * TREE_H + 12.0 - s.tree_view_h())
+        .Backs => s.backs_y = clamp(s.backs_y + by, s.backs.len().to_f32() * BACK_H + 12.0 - s.backs_view_h())
+        .Edit => if !s.tabs.is_empty() {
+            let i = s.active
+            s.tabs[i].edit_y = clamp(s.tabs[i].edit_y + by, s.tabs[i].edit_h() - p.h)
+            s.follow_editor()
+        }
+        .Read => if !s.tabs.is_empty() {
+            let i = s.active
+            s.tabs[i].read_y = clamp(s.tabs[i].read_y + by, s.tabs[i].read_h() - p.h)
+        }
+    }
+}
+
+/// Tags of the note on screen, shown under its backlinks.
+pub fn State.note_tags(s: State) -> Vec<str> {
+    if s.tabs.is_empty() { return [] }
+    if s.ix.find_path(s.tabs[s.active].path) is .Some(id) { s.ix.notes[id.to_u64()].tags.clone() } else { [] }
+}
+
+pub fn State.tags_h(s: State) -> f32 {
+    let n = s.note_tags().len()
+    if n == 0 { 84.0 } else { 52.0 + std.num.min(n, 6).to_f32() * 32.0 }
+}
+
+pub fn State.backs_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - STATUS_H - INFO_HEAD_H - s.tags_h(), 60.0) }
+
+/// Keeps the preview beside the editor on the same paragraph.
+priv fn State.follow_editor(mut s: State) {
+    let i = s.active
+    if s.tabs[i].mode != .Split || s.tabs[i].rows.is_empty() { return }
+    let p = s.panes()
+    if s.tabs[i].edit_y <= 0.0 { s.tabs[i].read_y = 0.0; return }
+    let r = std.num.min((s.tabs[i].edit_y / ROW_H).to_u64(), s.tabs[i].rows.len() - 1)
+    let y = s.tabs[i].page.y_of(s.tabs[i].rows[r].start)
+    s.tabs[i].read_y = clamp(y, s.tabs[i].read_h() - p.h)
+}
+
+priv fn State.leave_overlay(mut s: State) -> bool {
+    if !(s.dialog is .None) { s.dialog = .None; return true }
+    if s.palette is .Some(_) { s.palette = .None; return true }
+    if s.find is .Some(_) { s.find = .None; return true }
+    false
+}
+
+priv fn State.set_mode(mut s: State, mode: Mode) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let was = s.tabs[i].mode
+    if was == mode { return }
+    // Stay on the same paragraph across the switch.
+    let at: u64 = if was == .Read {
+        if s.tabs[i].page.lines.is_empty() { 0 } else {
+            let k = s.tabs[i].page.line_at(s.tabs[i].read_y)
+            s.tabs[i].page.lines[k].src
+        }
+    } else if s.tabs[i].rows.is_empty() { 0 } else {
+        let k = std.num.min((s.tabs[i].edit_y / ROW_H).to_u64(), s.tabs[i].rows.len() - 1)
+        s.tabs[i].rows[k].start
+    }
+    s.tabs[i].mode = mode
+    if at > 0 { s.tabs[i].jump = .Some(at) }
+    if was == .Read && at > 0 { s.tabs[i].buf.place(at, false) }
+}
+
+priv fn State.focus_editor(s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.tabs.is_empty() && s.tabs[s.active].mode != .Read { cmds.focus(editor_id()) }
+}
+
+pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Window { w, h } => { s.w = w; s.h = h }
+        .Idle => {}
+        .Grab => s.focus_editor(mut cmds)
+        .Close => if s.dirty_tabs() > 0 { s.dialog = .Unsaved(.None) } else { s.jobs.push(.Quit) }
+        .PickFolder => if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true) } else { s.jobs.push(.PickFolder) }
+        .OpenVault(root) => { s.loading = true; s.jobs.push(.Load(root)) }
+        .Rescan => if !s.root.is_empty() { s.loading = true; s.jobs.push(.Load(s.root.clone())) }
+        .Open { path, fresh, line } => s.open(path, fresh, line, true)
+        .Link { at, fresh } => s.follow(at, fresh)
+        .Tab(at) => if at < s.tabs.len() {
+            s.active = at
+            let path = s.tabs[at].path.clone()
+            s.reveal_in_tree(path)
+            s.visit(path)
+        }
+        .CloseTab(at) => s.ask_close(at)
+        .CloseActive => s.ask_close(s.active)
+        .NextTab(back) => if s.tabs.len() > 1 {
+            let n = s.tabs.len()
+            s.active = if back { (s.active + n - 1) % n } else { (s.active + 1) % n }
+            let path = s.tabs[s.active].path.clone()
+            s.visit(path)
+        }
+        .Back => if s.past_at > 0 {
+            s.past_at -= 1
+            let path = s.past[s.past_at].clone()
+            s.open(path, false, .None, false)
+        }
+        .Forward => if s.past_at + 1 < s.past.len() {
+            s.past_at += 1
+            let path = s.past[s.past_at].clone()
+            s.open(path, false, .None, false)
+        }
+        .SetMode(mode) => { s.set_mode(mode); s.focus_editor(mut cmds) }
+        .ToggleMode => if !s.tabs.is_empty() {
+            s.set_mode(if s.tabs[s.active].mode == .Read { .Write } else { .Read })
+            s.focus_editor(mut cmds)
+        }
+        .Save => if !s.tabs.is_empty() {
+            let i = s.active
+            if s.tabs[i].dirty { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) }
+        }
+        .ToggleSide => s.side_open = !s.side_open
+        .ToggleInfo => s.info_open = !s.info_open
+        .ShowSide(side) => { s.side = side; s.filter = .None; s.tree_y = 0.0 }
+        .Fold(path) => {
+            if !s.opened.remove(path) { let _ = s.opened.insert(path) }
+            s.folds += 1
+        }
+        .Filter(tag) => s.filter_by(tag)
+        .ClearFilter => { s.filter = .None; s.tree_y = 0.0 }
+        .Scroll { area, by } => s.scroll(area, by)
+        .ScrollTo { area, part } => s.scroll_to(area, part)
+        .ReadKey(by) => if !s.tabs.is_empty() && s.tabs[s.active].mode == .Read && s.palette is .None && s.dialog is .None {
+            s.scroll(.Read, by * s.panes().h)
+        }
+        .Palette => if s.palette is .Some(_) { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
+            s.palette = .Some("")
+            s.sel = 0
+            s.jobs.push(.Search)
+            cmds.focus(query_id())
+        }
+        .Query(text) => { s.palette = .Some(text); s.sel = 0; s.jobs.push(.Search) }
+        .Step(by) => {
+            let n = s.results.hits.len().to_i64()
+            if n > 0 { s.sel = ((s.sel.to_i64() + by + n) % n).to_u64() }
+        }
+        .Pick { at, fresh } => s.pick(at, fresh)
+        .PickHere(fresh) => if s.results.hits.is_empty() {
+            if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
+        } else { s.pick(s.sel, fresh) }
+        .Escape => if s.leave_overlay() { s.focus_editor(mut cmds) }
+        .Find => if !s.tabs.is_empty() && s.dialog is .None {
+            if s.find is .None {
+                let i = s.active
+                let start = if s.tabs[i].buf.has_selection() && s.tabs[i].mode != .Read { s.tabs[i].buf.selected() } else { "" }
+                s.find = .Some(Find { text: if start.contains("\n") { "" } else { start } })
+            }
+            cmds.focus(find_id())
+        }
+        .FindText(text) => { s.find = .Some(Find { text }); s.refind(); s.show_hit() }
+        .FindNext(back) => {
+            let open = std.mem.replace(mut s.find, .None)
+            if move open is .Some(f) {
+                let n = f.hits.len()
+                if n > 0 { f.at = if back { (f.at + n - 1) % n } else { (f.at + 1) % n } }
+                s.find = .Some(move f)
+            }
+            s.show_hit()
+        }
+        .NewNote => if !s.root.is_empty() && s.dialog is .None {
+            let dir = vault.path.folder(s.active_path())
+            s.palette = .None
+            s.dialog = .Name { from: .None, text: if dir.is_empty() { "" } else { "$dir/" }, error: "" }
+            cmds.focus(name_id())
+        }
+        .Rename => if !s.tabs.is_empty() && s.dialog is .None {
+            let path = s.active_path()
+            s.palette = .None
+            s.dialog = .Name { text: path[0..path.len() - 3].clone(), from: .Some(path.clone()), error: "" }
+            cmds.focus(name_id())
+        }
+        .Name(text) => {
+            let from: Option<str> = match s.dialog { .Name { from, text: _, error: _ } => from.clone(), _ => return }
+            s.dialog = .Name { from: move from, text, error: "" }
+        }
+        .NameOk => s.name_ok()
+        .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
+        .Edit(op) => s.edit(op)
+    }
+}
+
+priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
+    let (total, view): (f32, f32) = match area {
+        .Tree => (s.tree_len().to_f32() * TREE_H, s.tree_view_h())
+        .Backs => (s.backs.len().to_f32() * BACK_H, s.backs_view_h())
+        .Edit => if s.tabs.is_empty() { return } else { (s.tabs[s.active].edit_h(), s.panes().h) }
+        .Read => if s.tabs.is_empty() { return } else { (s.tabs[s.active].read_h(), s.panes().h) }
+    }
+    let now: f32 = match area {
+        .Tree => s.tree_y
+        .Backs => s.backs_y
+        .Edit => s.tabs[s.active].edit_y
+        .Read => s.tabs[s.active].read_y
+    }
+    s.scroll(area, part * total - view / 2.0 - now)
+}
+
+priv fn State.pick(mut s: State, at: u64, fresh: bool) {
+    if at >= s.results.hits.len() { return }
+    let h = s.results.hits[at]
+    if h.note.to_u64() >= s.ix.len() { return }
+    let line: Option<u32> = if h.in_text { .Some(h.line) } else { .None }
+    let path = s.ix.notes[h.note.to_u64()].path.clone()
+    s.open(path, fresh, line, true)
+}
+
+/// The note the palette offers to create when nothing matches.
+pub fn State.new_name(s: State) -> Option<str> {
+    let raw: str = s.palette ?? ""
+    let q = raw.trim()
+    if q.is_empty() || q.contains("#") || q.contains("\"") { return .None }
+    vault.path.clean_note(q)
+}
+
+priv fn State.name_ok(mut s: State) {
+    let (from, text): (Option<str>, str) = match s.dialog { .Name { from, text, error: _ } => (from.clone(), text.clone()), _ => return }
+    let rel = vault.path.clean_note(text) ?? ""
+    if rel.is_empty() {
+        s.name_error("Use a name inside the vault, without < > : \" | ? *")
+        return
+    }
+    if from is .Some(old) {
+        if old == rel { s.dialog = .None; return }
+        s.jobs.push(.Rename { from: old.clone(), to: rel.clone() })
+    } else { s.jobs.push(.Create { path: rel.clone(), text: "" }) }
+}
+
+/// Shows `why` in the open name dialog, or in the status bar when there is none.
+pub fn State.name_error(mut s: State, why: str) {
+    let (from, text): (Option<str>, str) = match s.dialog {
+        .Name { from, text, error: _ } => (from.clone(), text.clone())
+        _ => { s.say(why.clone(), true); return }
+    }
+    s.dialog = .Name { from: move from, text: move text, error: why.clone() }
+}
+
+priv fn State.answer(mut s: State, choice: Choice) {
+    let was = std.mem.replace(mut s.dialog, .None)
+    match was {
+        .Unsaved(.Some(path)) => {
+            if choice == .Save { s.jobs.push(.Save { path: path.clone(), force: false }) }
+            else if choice == .Discard && s.tab_of(path) is .Some(i) { s.close_tab(i) }
+        }
+        .Unsaved(.None) => {
+            if choice == .Save {
+                for i in 0..s.tabs.len() { if s.tabs[i].dirty { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) } }
+                s.jobs.push(.Quit)
+            } else if choice == .Discard {
+                for i in 0..s.tabs.len() { s.tabs[i].dirty = false }
+                s.jobs.push(.Quit)
+            }
+        }
+        .Conflict(path) => {
+            if choice == .Overwrite { s.jobs.push(.Save { path: path.clone(), force: true }) }
+            else if choice == .Reload { s.jobs.push(.Reload(path.clone())) }
+        }
+        _ => {}
+    }
+}
+
+priv fn State.refind(mut s: State) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let read = s.tabs[i].mode == .Read
+    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read }
+    if s.find is .Some(f) && f.key == key { return }
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        f.key = key
+        f.hits = if read { vault.search.find_all(s.tabs[i].page.text, f.text) } else { vault.search.find_all(s.tabs[i].buf.text, f.text) }
+        if f.at >= f.hits.len() { f.at = 0 }
+        s.find = .Some(move f)
+    }
+}
+
+/// Scrolls to the current match.
+priv fn State.show_hit(mut s: State) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let (a, z): (u64, u64) = match s.find { .Some(f) => if f.at < f.hits.len() { f.hits[f.at] } else { return }, .None => return }
+    if s.tabs[i].mode != .Read {
+        s.tabs[i].buf.place(a, false)
+        s.tabs[i].buf.place(z, true)
+        s.reveal = true
+        return
+    }
+    let line: u64 = 0
+    for k in 0..s.tabs[i].page.lines.len() {
+        if s.tabs[i].page.lines[k].segs.is_empty() { continue }
+        if s.tabs[i].page.lines[k].segs[0].at <= a { line = k }
+    }
+    if line >= s.tabs[i].page.lines.len() { return }
+    let h = s.panes().h
+    s.tabs[i].read_y = clamp(s.tabs[i].page.lines[line].y + PAD_TOP - h / 3.0, s.tabs[i].read_h() - h)
+}
+
+priv fn State.rebuild_tree(mut s: State) {
+    let tag: str = s.filter.clone() ?? ""
+    if s.tree_key.ix == s.ix_rev && s.tree_key.folds == s.folds && s.tree_key.name == tag { return }
+    let out: Vec<Node> = []
+    if tag.is_empty() { grow(s, "", 0, mut out) } else {
+        for id in vault.search.with_tag(s.ix, tag) { out.push(.Note { path: s.ix.notes[id.to_u64()].path.clone(), depth: 0 }) }
+    }
+    s.tree = move out
+    s.tree_key = Listed { ix: s.ix_rev, name: move tag, folds: s.folds }
+}
+
+/// Rows of folder `dir`: its folders first, then its notes, both sorted by name.
+priv fn grow(s: State, dir: str, depth: u64, mut out: Vec<Node>) {
+    for f in s.ix.folders {
+        if vault.path.folder(f) != dir { continue }
+        let open = s.opened.contains(f)
+        out.push(.Folder { path: f.clone(), depth, open })
+        if open { grow(s, f, depth + 1, mut out) }
+    }
+    let prefix = if dir.is_empty() { "" } else { "$dir/" }
+    let k = prefix.len()
+    for i in 0..s.ix.notes.len() {
+        let path: str = s.ix.notes[i].path.clone()
+        if path.len() <= k || !path.starts_with(prefix) { continue }
+        if std.bytes.find_byte(path, k, path.len(), '/') < path.len() { continue }
+        out.push(.Note { path: move path, depth })
+    }
+}
+
+priv fn State.rebuild_backs(mut s: State) {
+    let path = s.active_path()
+    if s.backs_key.ix == s.ix_rev && s.backs_key.name == path { return }
+    if s.backs_key.name != path { s.backs_y = 0.0 }
+    s.backs.clear()
+    if s.ix.find_path(path) is .Some(id) {
+        for b in s.ix.backlinks(id) {
+            let i = b.note.to_u64()
+            let text = vault.index.line_at(s.ix.notes[i].text, b.line)
+            s.backs.push(Back { path: s.ix.notes[i].path.clone(), name: s.ix.notes[i].name.clone(), line: b.line, text: move text })
+        }
+    }
+    s.backs_key = Listed { ix: s.ix_rev, name: move path }
+}
+
+/// Brings every derived view up to date with the text, the index and the window size. Returns
+/// whether anything on screen moved or changed.
+pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vault.page.Metrics } {
+    let (ix, folds, tag, path) = (s.tree_key.ix, s.tree_key.folds, s.tree_key.name.clone(), s.backs_key.name.clone())
+    let (tree_y, backs_y) = (s.tree_y, s.backs_y)
+    s.rebuild_tree()
+    s.rebuild_backs()
+    s.scroll(.Tree, 0.0)
+    s.scroll(.Backs, 0.0)
+    let changed = ix != s.tree_key.ix || folds != s.tree_key.folds || tag != s.tree_key.name || path != s.backs_key.name || tree_y != s.tree_y || backs_y != s.backs_y
+    if s.tabs.is_empty() { return changed }
+    let i = s.active
+    let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
+    let p = s.panes()
+    let cols = cols_for(s)
+    let moved = false
+    if p.edit > 0.0 { s.tabs[i].rewrap(cols) }
+    if p.read > 0.0 {
+        let (_x, w) = column(p.read)
+        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: s.ix_rev, w }
+        if s.tabs[i].page_key != key {
+            let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
+            let page = vault.page.build(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) })
+            s.tabs[i].words = count_words(page.text)
+            s.tabs[i].page = move page
+            s.tabs[i].page_key = key
+            moved = true
+        }
+    }
+    s.refind()
+    if s.tabs[i].jump is .Some(at) {
+        s.tabs[i].jump = .None
+        if p.edit > 0.0 {
+            let r = vault.edit.row_of(s.tabs[i].rows, at)
+            s.tabs[i].edit_y = clamp(r.to_f32() * ROW_H, s.tabs[i].edit_h() - p.h)
+            moved = true
+        }
+        if p.read > 0.0 { s.tabs[i].read_y = clamp(s.tabs[i].page.y_of(at) - 24.0, s.tabs[i].read_h() - p.h) }
+        s.reveal = false
+    }
+    if s.reveal && p.edit > 0.0 {
+        let top = vault.edit.row_of(s.tabs[i].rows, s.tabs[i].buf.caret).to_f32() * ROW_H + PAD_TOP
+        let y = s.tabs[i].edit_y
+        if top < y + ROW_H { y = top - ROW_H }
+        if top + ROW_H * 2.0 > y + p.h { y = top + ROW_H * 2.0 - p.h }
+        if y != s.tabs[i].edit_y { s.tabs[i].edit_y = y; moved = true }
+    }
+    s.reveal = false
+    if moved { s.scroll(.Edit, 0.0) }
+    s.scroll(.Read, 0.0)
+    changed || rows_key != s.tabs[i].rows_key || page_key != s.tabs[i].page_key || edit_y != s.tabs[i].edit_y || read_y != s.tabs[i].read_y
+}
+
+priv fn count_words(text: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        let gap = text.byte(i) <= 32
+        if !gap && !inside { n += 1 }
+        inside = !gap
+    }
+    n
+}

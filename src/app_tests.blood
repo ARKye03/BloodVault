@@ -1,0 +1,278 @@
+/// The app without a window: messages in, jobs done against a real folder, state out.
+namespace vault.app.tests
+
+priv fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "$root/$rel"
+    std.sys.Fs.make_dir_all(std.path.parent(full) ?? root.clone())?
+    std.sys.Fs.write(full, std.bytes.of_str(text))?
+}
+
+priv fn get(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded("$root/$rel", 100000)?
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+/// One message, then whatever it queued, then a layout, as the window loop does it.
+priv fn send(mut s: vault.app.State, move m: vault.app.Msg) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    let cmds = ui.Cmds<vault.app.Msg>.new()
+    vault.app.update(mut s, move m, mut cmds)
+    let _ = vault.work.run(mut s, 0)
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        let _ = s.sync(mut fonts)
+    }
+}
+
+/// A loaded vault of five notes. Loading skips `remember`, so tests leave the user's settings alone.
+priv fn start(root: str) -> vault.app.State needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } fails { std.sys.IoError } {
+    put(root, "Home.md", "# Home\n\nGo to [[Plan]] or [[Missing one]].\n\n- [ ] first\n- [x] second\n\n#start\n")?
+    put(root, "work/Plan.md", "---\ntags: [work]\n---\n# Plan\n\nBack to [[Home]]. See [[Notes#Part|the notes]].\n")?
+    put(root, "work/Notes.md", "Some text about ferns.\n\nMore ferns, and FERNS again.\n#work/deep\n")?
+    put(root, "Zeta.md", "Links to [[Plan]] twice: [[work/Plan]].\n")?
+    put(root, "crlf.md", "one\r\ntwo\r\n")?
+    let s = vault.app.State.new()
+    s.loaded(root, vault.disk.load(root)?)
+    send(mut s, .Idle)
+    s
+}
+
+priv fn on(s: vault.app.State) -> str { s.active_path() }
+
+/// Current match and match count of the find bar.
+priv fn found(s: vault.app.State) -> (u64, u64) { if s.find is .Some(f) { (f.at, f.hits.len()) } else { (0, 0) } }
+
+test "opening a vault shows its home note, and links, back and forward move through notes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        assert on(s) == "Home.md"
+        assert s.ix.len() == 5
+        assert s.tabs[0].page.targets[0] == .Note("Plan")
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "work/Plan.md"
+        assert s.tabs.len() == 1
+        assert s.backs.len() == 3
+        send(mut s, .Back)
+        assert on(s) == "Home.md"
+        send(mut s, .Forward)
+        assert on(s) == "work/Plan.md"
+        send(mut s, .Open { path: "Zeta.md", fresh: true, line: .None })
+        assert s.tabs.len() == 2 && on(s) == "Zeta.md"
+        send(mut s, .CloseActive)
+        assert on(s) == "work/Plan.md"
+    }
+}
+
+test "typing marks the note unsaved and Save writes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "crlf.md", fresh: false, line: .None })
+        send(mut s, .ToggleMode)
+        send(mut s, .Edit(.Go { motion: .End, extend: false }))
+        send(mut s, .Edit(.Insert("[[Home]]")))
+        assert s.tabs[0].dirty
+        assert get(root, "crlf.md")? == "one\r\ntwo\r\n"
+        send(mut s, .Save)
+        assert !s.tabs[0].dirty
+        assert get(root, "crlf.md")? == "one\r\ntwo\r\n[[Home]]"
+        // The index follows the save.
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        assert s.backs.len() == 2
+    }
+}
+
+test "a note changed by another program is not overwritten until the user says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("mine ")))
+        put(root, "Home.md", "theirs")?
+        send(mut s, .Save)
+        assert s.dialog is .Conflict(_)
+        assert get(root, "Home.md")? == "theirs"
+        send(mut s, .Answer(.Overwrite))
+        assert get(root, "Home.md")?.starts_with("mine # Home")
+        send(mut s, .Edit(.Insert("x")))
+        put(root, "Home.md", "theirs again")?
+        send(mut s, .Save)
+        send(mut s, .Answer(.Reload))
+        assert s.tabs[0].buf.text == "theirs again"
+        assert !s.tabs[0].dirty
+    }
+}
+
+test "closing with unsaved text asks first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("kept ")))
+        send(mut s, .Close)
+        assert !s.done && s.dialog is .Unsaved(.None)
+        send(mut s, .Answer(.Cancel))
+        assert !s.done && s.tabs[0].dirty
+        // An unsaved tab is never replaced by the next note.
+        send(mut s, .Open { path: "Zeta.md", fresh: false, line: .None })
+        assert s.tabs.len() == 2
+        send(mut s, .Close)
+        send(mut s, .Answer(.Save))
+        assert s.done
+        assert get(root, "Home.md")?.starts_with("kept ")
+    }
+}
+
+test "a task box in the preview edits its line" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        let box: u32 = 0
+        for i in 0..s.tabs[0].page.targets.len() { if s.tabs[0].page.targets[i] is .Task(_) { box = i.to_u32(); break } }
+        send(mut s, .Link { at: box, fresh: false })
+        assert s.tabs[0].buf.text.contains("- [x] first")
+        assert s.tabs[0].dirty
+        send(mut s, .Link { at: box, fresh: false })
+        assert !s.tabs[0].dirty
+    }
+}
+
+test "a link to a missing note creates it, inside the vault only" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Link { at: 1, fresh: false })
+        assert on(s) == "Missing one.md"
+        assert s.tabs[0].mode == .Write
+        assert std.sys.Fs.exists("$root/Missing one.md")?
+        put(root, "Bad.md", "[[../../outside]]")?
+        send(mut s, .Rescan)
+        send(mut s, .Open { path: "Bad.md", fresh: false, line: .None })
+        send(mut s, .SetMode(.Read))
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "Bad.md"
+        assert s.note_bad
+        send(mut s, .NewNote)
+        send(mut s, .Name("../escape"))
+        send(mut s, .NameOk)
+        assert s.dialog is .Name { from: _, text: _, error: _ }
+        send(mut s, .Name("folder/Fresh"))
+        send(mut s, .NameOk)
+        assert on(s) == "folder/Fresh.md"
+    }
+}
+
+test "renaming moves the file and rewrites the links to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "work/Plan.md", fresh: false, line: .None })
+        send(mut s, .Rename)
+        send(mut s, .Name("done/Old plan"))
+        send(mut s, .NameOk)
+        assert s.dialog is .None
+        assert on(s) == "done/Old plan.md"
+        assert !std.sys.Fs.exists("$root/work/Plan.md")?
+        assert get(root, "Home.md")?.contains("[[Old plan]]")
+        assert get(root, "Zeta.md")? == "Links to [[Old plan]] twice: [[done/Old plan]].\n"
+        assert s.backs.len() == 3
+        // A name that is taken changes nothing.
+        send(mut s, .Rename)
+        send(mut s, .Name("Zeta"))
+        send(mut s, .NameOk)
+        assert on(s) == "done/Old plan.md"
+        assert get(root, "Zeta.md")?.starts_with("Links")
+    }
+}
+
+test "the palette finds text, opens at the line and offers to create" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .Palette)
+        assert s.results.hits.len() == 1
+        send(mut s, .Query("ferns again"))
+        assert s.results.total == 1
+        assert s.search_ms is .Some(_)
+        send(mut s, .PickHere(false))
+        assert on(s) == "work/Notes.md"
+        assert s.palette is .None
+        send(mut s, .Palette)
+        send(mut s, .Query("Brand new"))
+        assert s.results.hits.is_empty() && s.new_name() == .Some("Brand new.md")
+        send(mut s, .Step(1))
+        send(mut s, .PickHere(false))
+        assert on(s) == "Brand new.md"
+    }
+}
+
+test "find steps through matches in both modes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        send(mut s, .Find)
+        send(mut s, .FindText("ferns"))
+        assert found(s) == (0, 3)
+        send(mut s, .FindNext(true))
+        assert found(s) == (2, 3)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .FindNext(false))
+        assert s.tabs[0].buf.selected() == "ferns"
+        send(mut s, .Escape)
+        assert s.find is .None
+    }
+}
+
+test "a tag filters the sidebar with the tags nested below it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        // Folders start closed: work, then the three notes at the root.
+        assert s.tree.len() == 4
+        send(mut s, .Fold("work"))
+        assert s.tree.len() == 6
+        send(mut s, .Filter("work"))
+        assert s.tree.len() == 2
+        send(mut s, .ClearFilter)
+        assert s.tree_len() == s.ix.tags.len()
+    }
+}
+
+test "views stay inside their limits at any window size" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        for size in [(200.0f32, 100.0f32), (720.0f32, 420.0f32), (3000.0f32, 1600.0f32)] {
+            send(mut s, .Window { w: size.0, h: size.1 })
+            for mode in [vault.app.Mode.Read, vault.app.Mode.Write, vault.app.Mode.Split] {
+                send(mut s, .SetMode(mode))
+                for area in [vault.app.Area.Tree, vault.app.Area.Edit, vault.app.Area.Read, vault.app.Area.Backs] {
+                    send(mut s, .Scroll { area, by: 1.0e7 })
+                    send(mut s, .ScrollTo { area, part: 0.5 })
+                    send(mut s, .Scroll { area, by: -1.0e7 })
+                }
+                assert s.tabs[0].edit_y == 0.0 && s.tabs[0].read_y == 0.0
+                send(mut s, .Edit(.Press { x: 5000.0, y: 5000.0, clicks: 1, extend: false }))
+                send(mut s, .Edit(.Drag { x: -50.0, y: -50.0 }))
+                send(mut s, .Edit(.Release))
+            }
+        }
+    }
+}
