@@ -78,8 +78,13 @@ priv fn link_key(target: str) -> str {
     k[start..k.len()].clone()
 }
 
+/// Path order without the extension, so "Plan" comes before "Plan B".
+priv fn order(a: str, b: str) -> std.Ordering { bare(a).cmp(bare(b)) }
+
+priv fn bare(path: str) -> str { if path.ends_with(".md") { path[0..path.len() - 3].clone() } else { path.clone() } }
+
 pub fn build(move notes: Vec<Note>, move folders: Vec<str>) -> Index {
-    notes.sort_by { a, b => a.path_fold.cmp(b.path_fold) }
+    notes.sort_by { a, b => order(a.path_fold, b.path_fold) }
     folders.sort_by { a, b => a.cmp(b) }
     let ix = Index { notes: move notes, folders: move folders }
     ix.relink()
@@ -207,7 +212,7 @@ pub fn Index.put(mut ix: Index, path: str, move text: str) {
         return
     }
     let at: u64 = 0
-    while at < ix.notes.len() && !(fresh.path_fold.cmp(ix.notes[at].path_fold) is .Less) { at += 1 }
+    while at < ix.notes.len() && !(order(fresh.path_fold, ix.notes[at].path_fold) is .Less) { at += 1 }
     ix.notes.insert(at, move fresh) catch { NotFound {} => return }
     ix.add_folders(path)
     ix.relink()

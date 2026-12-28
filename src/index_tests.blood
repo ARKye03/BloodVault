@@ -93,3 +93,11 @@ test "line_at reads one trimmed line" {
     assert line_at("a\nb", 0) == "a"
     assert line_at("a", 4) == ""
 }
+
+test "a name comes before longer names that start with it" {
+    let ix = build([Note.new("Plan b.md", ""), Note.new("Plan.md", ""), Note.new("Plan-c.md", "")], [])
+    ix.put("Plan a.md", "")
+    let got = ""
+    for n in ix.notes { got.push("${n.name}, ") }
+    assert got == "Plan, Plan a, Plan b, Plan-c, "
+}
