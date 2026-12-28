@@ -1,0 +1,38 @@
+namespace vault.tasks.tests
+
+priv const NOTE: str = "---\nx: \"- [ ] no\"\n---\n# A\n- [ ] one [[Other|two]]\n- [x] done\n> 1. [ ] quoted\n```\n- [ ] code\n```\n- [] not\n- [ ]\n- [ ]tight\n"
+
+test "task boxes are found outside code and frontmatter" {
+    let got = vault.tasks.of(NOTE)
+    assert got.len() == 3
+    assert got[0].line == 4 && !got[0].done && got[0].text == "one [[Other|two]]"
+    assert got[1].done && got[1].text == "done"
+    assert got[2].text == "quoted"
+    assert vault.tasks.shown(got[0].text) == "one two"
+    assert vault.tasks.shown("**bold** and `code`") == "bold and code"
+}
+
+test "a task is only flipped while its line still says the same" {
+    let at = vault.tasks.box_at(NOTE, 5, "done")
+    assert at is .Some(i) && NOTE[i..i + 3] == "[x]"
+    assert vault.tasks.box_at(NOTE, 5, "other") == .None
+    assert vault.tasks.box_at(NOTE, 8, "code") == .None
+}
+
+test "the list groups by note and hides what is ticked unless asked" {
+    let ix = vault.index.build([
+        vault.index.Note.new("b.md", "- [x] only done"),
+        vault.index.Note.new("a.md", NOTE.clone()),
+        vault.index.Note.new("c.md", "nothing"),
+    ], [])
+    let b = vault.tasks.Board {}
+    b.read(ix)
+    assert b.open == 2 && b.done == 2 && b.rows.len() == 3
+    assert b.rows[0].head && b.rows[0].path == "a.md" && b.rows[0].left == 2
+    b.kept.push(("a.md", 5))
+    b.read(ix)
+    assert b.rows.len() == 4
+    b.all = true
+    b.read(ix)
+    assert b.rows.len() == 6
+}
