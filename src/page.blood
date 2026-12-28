@@ -66,6 +66,8 @@ pub enum Kind {
     Prop
     /// A picture `w` wide, uploaded to the window as `slot`.
     Pic { slot: u64, w: f32 }
+    /// A drawn chart, `Page.drawings[at]`.
+    Chart { at: u64 }
 }
 
 /// An uploaded picture and its size in pixels.
@@ -112,6 +114,8 @@ pub struct Page {
     pub text: str = ""
     /// Pictures the note asks for, by the name it uses.
     pub wanted: Vec<str> = []
+    /// Flowcharts of the note, drawn to fit the column.
+    pub drawings: Vec<vault.flow.Drawing> = []
     pub h: f32 = 0.0
 }
 
@@ -334,6 +338,16 @@ priv fn Flow.push(mut f: Flow, kind: Kind, h: f32, move segs: Vec<Seg>, soft: bo
 priv fn seat(mut segs: Vec<Seg>, h: f32, size: f32) {
     let base = (h - size * 1.33) / 2.0 + size * 1.079
     for i in 0..segs.len() { segs[i].y = base - ascent(segs[i].look) }
+}
+
+/// Puts the flowchart of `source` on the page. False when it is not one that can be drawn.
+priv fn Flow.chart(mut f: Flow, source: str, mut fonts: Fonts) -> bool needs { Metrics } {
+    let drawing = if vault.flow.draw(source, f.right - f.left) is .Some(d) { d } else { return false }
+    let at = f.page.drawings.len()
+    let h = drawing.h + 8.0
+    f.page.drawings.push(move drawing)
+    f.push(.Chart { at }, h, [], false)
+    true
 }
 
 priv fn Flow.text(mut f: Flow, pieces: Vec<Piece>, h: f32, size: f32, mut fonts: Fonts) needs { Metrics } {
@@ -842,9 +856,13 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                     for w in wanted { f.picture(w.0, w.1, shot(w.0), mut fonts) }
                 }
                 .Rule => { f.want(18.0); f.push(.Rule, 1.0, [], false); f.gap = 18.0 }
-                .Code { info: _, text: span } => {
+                .Code { info, text: span } => {
                     f.want(14.0)
-                    f.code(unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner), mut fonts)
+                    let source = unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner)
+                    let lang = std.text.from_utf8_lossy(info.slice(batch.text))
+                    if !(std.text.eq_ignore_ascii_case(lang.trim(), "mermaid") && f.chart(source, mut fonts)) {
+                        f.code(source, mut fonts)
+                    }
                     f.gap = 14.0
                 }
                 .Raw(span) => {

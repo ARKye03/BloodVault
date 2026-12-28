@@ -81,6 +81,18 @@ test "a box with nothing written after it is still a box" {
     assert found.len() == 2 && found[0] == 2 && found[1] == 9
 }
 
+test "a mermaid flowchart is drawn and other diagrams stay as code" {
+    let p = lay("```mermaid\ngraph TD\n  A[Start] --> B[End]\n```\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n", 700.0)
+    assert p.drawings.len() == 1 && p.drawings[0].words.len() == 2
+    let charts: u64 = 0
+    let code: u64 = 0
+    for l in p.lines {
+        if l.kind is .Chart(at) { assert at == 0 && l.h > p.drawings[0].h; charts += 1 }
+        if l.kind != .Text && !(l.kind is .Chart(_)) && l.kind != .Gap { code += 1 }
+    }
+    assert charts == 1 && code > 0
+}
+
 test "nested lists indent and quotes carry a bar" {
     let p = lay("- a\n  - b\n- c\n\n> q\n", 600.0)
     let xs: Vec<f32> = []

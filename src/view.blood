@@ -700,6 +700,7 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
                 if head { fill(mut v, x, 0.0, l.w, l.h, rgb(SURFACE), 0.0) }
                 fill(mut v, x, l.h - 1.0, l.w, 1.0, rgb(0x33363d))
             }
+            .Chart(at) => chart(mut v, s.tabs[tab].page.drawings[at], x + std.num.max((l.w - s.tabs[tab].page.drawings[at].w) / 2.0, 0.0), l.h)
             .Pic { slot, w } => v.col("pic", ui.Box { w: fixed(x + w), h: fixed(l.h), pad: ui.Insets { left: x, top: 6.0 } }) { mut v =>
                 v.image("image", ui.Size { w, h: l.h - 12.0 }, ui.ImageId { raw: slot.to_u32() })
             }
@@ -726,6 +727,48 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
             hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link, area)
         }
         if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link, area) }
+    }
+}
+
+/// Strokes and triangles one canvas takes.
+priv const STROKES_A_CANVAS: u64 = 250
+priv const TRIS_A_CANVAS: u64 = 120
+
+priv fn chart_ink(ink: vault.flow.Ink) -> ui.Color {
+    match ink {
+        .Fill => rgb(SURFACE)
+        .Border => rgb(0x4a4e57)
+        .Wire => rgb(MUTED)
+        .Back => rgb(PAGE)
+        .Text => rgb(TEXT)
+        .Note => rgb(SOFT)
+    }
+}
+
+/// A flowchart with its left edge at `x`: lines and triangles on canvases, then boxes and words.
+priv fn chart(mut v: ui.View<vault.app.Msg>, d: vault.flow.Drawing, x: f32, h: f32) {
+    let groups = std.num.max((d.strokes.len() + STROKES_A_CANVAS - 1) / STROKES_A_CANVAS, (d.tris.len() + TRIS_A_CANVAS - 1) / TRIS_A_CANVAS)
+    for g in 0..groups {
+        v.col_ix(200000 + g, ui.Box { w: fixed(x + d.w), h: fixed(h), pad: ui.Insets { left: x, top: 4.0 } }) { mut v =>
+            v.canvas("lines", ui.Size { w: d.w, h: d.h }, { mut c, _t =>
+                for i in g * TRIS_A_CANVAS..std.num.min((g + 1) * TRIS_A_CANVAS, d.tris.len()) {
+                    let t = d.tris[i]
+                    c.tri_solid(ui.canvas.Pt.new(t.ax, t.ay), ui.canvas.Pt.new(t.bx, t.by), ui.canvas.Pt.new(t.cx, t.cy), chart_ink(t.ink), 0)
+                }
+                for i in g * STROKES_A_CANVAS..std.num.min((g + 1) * STROKES_A_CANVAS, d.strokes.len()) {
+                    let s = d.strokes[i]
+                    c.line(ui.canvas.Pt.new(s.x0, s.y0), ui.canvas.Pt.new(s.x1, s.y1), ui.canvas.StrokeStyle { width: s.width, ink: chart_ink(s.ink), caps: 3 })
+                }
+            })
+        }
+    }
+    // Painted on a node of its own, so it lands over the lines.
+    v.col("boxes", ui.Box { w: .Fill, h: fixed(h) }) { mut v =>
+        for r in d.rects { fill(mut v, x + r.x, 4.0 + r.y, r.w, r.h, chart_ink(r.ink), r.radius) }
+        for word in d.words {
+            let at = ui.Rect.new(x + word.x, 4.0 + word.y, word.w + 8.0, d.size * 1.4)
+            let _ = v.paint_text(word.text, ui.PaintText { at, color: chart_ink(word.ink), font: ui.Font.sized(d.size, vault.page.BODY) })
+        }
     }
 }
 
