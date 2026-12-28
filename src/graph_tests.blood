@@ -1,0 +1,69 @@
+/// The graph: what it is built from, how it settles and how the camera answers the pointer.
+namespace vault.graph.tests
+
+priv fn sample() -> vault.graph.Graph {
+    let notes: Vec<vault.index.Note> = [
+        vault.index.Note.new("A.md", "[[B]] [[B]] [[A]] [[Gone]]"),
+        vault.index.Note.new("B.md", "[[A]] [[C]]"),
+        vault.index.Note.new("C.md", ""),
+        vault.index.Note.new("D.md", ""),
+    ]
+    vault.graph.Graph.build(vault.index.build(notes, []), 7)
+}
+
+priv fn dist(g: vault.graph.Graph, a: u64, b: u64) -> f32 {
+    std.f32.sqrt((g.x[a] - g.x[b]) * (g.x[a] - g.x[b]) + (g.y[a] - g.y[b]) * (g.y[a] - g.y[b]))
+}
+
+test "a link is one edge, however often and whichever way it is written" {
+    let g = sample()
+    assert g.len() == 4 && g.rev == 7
+    assert g.edges.len() == 2
+    assert g.degree[0] == 1 && g.degree[1] == 2 && g.degree[2] == 1 && g.degree[3] == 0
+}
+
+test "the layout cools down and pulls linked notes together" {
+    let g = sample()
+    let steps: u64 = 0
+    while !g.settled() && steps < 2000 { g.step(); steps += 1 }
+    assert g.settled()
+    assert dist(g, 0, 1) < dist(g, 0, 3)
+    for i in 0..g.len() { assert std.f32.is_finite(g.x[i]) && std.f32.is_finite(g.y[i]) }
+    let tick = g.tick
+    g.step()
+    assert g.tick == tick
+}
+
+test "a press on a point is a click, a press that moves is a drag" {
+    let g = sample()
+    while !g.settled() { g.step() }
+    g.frame(800.0, 600.0)
+    let (x, y) = g.screen(1, 800.0, 600.0)
+    g.press(x, y)
+    assert g.release(x, y, 800.0, 600.0) == 1
+    let cx = g.cx
+    g.press(x, y)
+    g.move_to(x + 50.0, y, 800.0, 600.0)
+    assert g.release(x + 50.0, y, 800.0, 600.0) == vault.graph.NONE
+    assert g.cx < cx && !g.fit
+}
+
+test "the wheel zooms around the pointer" {
+    let g = sample()
+    g.frame(800.0, 600.0)
+    let (x, y) = g.screen(2, 800.0, 600.0)
+    let z = g.zoom
+    g.wheel(x, y, 800.0, 600.0, -72.0)
+    assert g.zoom > z
+    let (nx, ny) = g.screen(2, 800.0, 600.0)
+    assert std.f32.abs(nx - x) < 0.5 && std.f32.abs(ny - y) < 0.5
+}
+
+test "an empty vault and a single note hold still" {
+    let empty = vault.graph.Graph.build(vault.index.build([], []), 1)
+    assert empty.len() == 0 && empty.settled()
+    empty.step()
+    empty.frame(800.0, 600.0)
+    let one = vault.graph.Graph.build(vault.index.build([vault.index.Note.new("A.md", "[[A]]")], []), 1)
+    assert one.settled() && one.edges.is_empty()
+}
