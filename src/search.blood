@@ -156,3 +156,25 @@ pub fn find_in_line(line: str, term: str) -> Option<(u64, u64)> {
     }
     if start is .Some(s) { .Some((s, line.len())) } else { .None }
 }
+
+/// Every place `text` contains `term`, ignoring case and accents, line by line.
+pub fn find_all(text: str, term: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let want = vault.scan.fold(term)
+    if want.is_empty() { return out }
+    let at: u64 = 0
+    let n = text.len()
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let from = at
+        while from < end {
+            let rest: str = text[from..end].clone()
+            let (a, z) = find_in_line(rest, want) ?? (0, 0)
+            if z <= a { break }
+            out.push((from + a, from + z))
+            from += z
+        }
+        at = end + 1
+    }
+    out
+}

@@ -79,3 +79,11 @@ test "5,000 synthetic notes index, link and search correctly" {
     assert backs.len() == 2
     for n in ix.notes { for t in n.to { if t == vault.index.NONE { std.r#test.fail_msg(n.path) } } }
 }
+
+test "find_all returns every match of a term in one note, ignoring ASCII case" {
+    assert vault.search.find_all("Fern, fern and FERN", "fern") == [(0u64, 4u64), (6u64, 10u64), (15u64, 19u64)]
+    assert vault.search.find_all("aaaa", "aa") == [(0u64, 2u64), (2u64, 4u64)]
+    assert vault.search.find_all("añejo AÑEJO", "ñ").len() >= 1
+    assert vault.search.find_all("text", "").is_empty()
+    assert vault.search.find_all("", "x").is_empty()
+}
