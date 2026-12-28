@@ -13,13 +13,13 @@ test "clean refuses every way out of the vault" {
         "/etc/passwd", "\\\\server\\share", "C:\\Windows", "c:x", "x.md:stream", "a//b", "a/",
         ".. /x", "../", "...", "a/... /b",
     ] {
-        if clean(bad) is .Some(got) { std.r#test.fail_msg("accepted $bad as $got") }
+        assert clean(bad).is_none()
     }
 }
 
 test "clean refuses device names, control bytes and shell characters" {
     for bad in ["NUL", "con.md", "a/COM1.txt", "a\u{0}b", "a\nb", "a?b", "a|b", "<x>", "x*"] {
-        if clean(bad) is .Some(got) { std.r#test.fail_msg("accepted $bad as $got") }
+        assert clean(bad).is_none()
     }
     assert clean("console.md").is_some()
 }

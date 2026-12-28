@@ -43,7 +43,7 @@ test "links resolve by folder, then the shortest path, then alias" {
 test "a link never resolves outside the vault" {
     let ix = sample()
     for bad in ["../../secret", "../Home", "..\\Home", "C:/Windows/win", "/etc/passwd", "a/../Home"] {
-        if ix.resolve(bad, NONE) is .Some(id) { std.r#test.fail_msg("$bad reached ${ix.notes[id.to_u64()].path}") }
+        assert ix.resolve(bad, NONE).is_none()
     }
 }
 
