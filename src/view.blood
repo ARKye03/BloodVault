@@ -980,7 +980,7 @@ priv fn status(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let w = v.measure_text(label, font)
             put(mut v, label, right - w, h / 2.0, w, 12.0, 0, MUTED)
             right -= w + 20.0
-            let state = if s.tabs[t].read_only { "Read-only" } else if s.tabs[t].dirty { "Unsaved" } else { "Saved" }
+            let state = if s.tabs[t].read_only { "Read-only" } else if s.tabs[t].held && s.tabs[t].dirty { "Not saved, press Ctrl+S" } else if s.tabs[t].dirty { "Unsaved" } else { "Saved" }
             let sw = v.measure_text(state, font)
             put(mut v, state, right - sw, h / 2.0, sw, 12.0, 0, if s.tabs[t].dirty { LINK } else { MUTED })
             right -= sw + 20.0

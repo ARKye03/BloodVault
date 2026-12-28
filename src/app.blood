@@ -113,6 +113,10 @@ pub enum Job {
     Load { root: str }
     Read { path: str, fresh: bool, line: Option<u32>, visit: bool }
     Save { path: str, force: bool }
+    /// A save nobody asked for: it says nothing, and never opens a dialog.
+    Autosave { path: str }
+    /// Close the tab of `path` if its text reached the disk.
+    CloseSaved { path: str }
     Create { path: str, text: str }
     Rename { from: str, to: str }
     Reload { path: str }
@@ -163,6 +167,8 @@ pub struct Tab {
     pub buf: vault.edit.Buffer
     pub saved: str
     pub dirty: bool = false
+    /// The last save could not happen, so it waits for the user.
+    pub held: bool = false
     pub crlf: bool = false
     pub bom: bool = false
     pub read_only: bool = false
@@ -361,6 +367,8 @@ priv fn State.visit(mut s: State, path: str) {
 
 /// Shows `path`, reading it first unless a tab already has it.
 pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool) {
+    // What is being left is written first, so the tab can be reused.
+    s.autosave()
     s.palette = .None
     s.graph = .None
     s.reveal_in_tree(path)
@@ -512,10 +520,49 @@ pub fn State.close_tab(mut s: State, at: u64) {
 
 priv fn State.ask_close(mut s: State, at: u64) {
     if at >= s.tabs.len() { return }
-    if s.tabs[at].dirty {
-        s.active = at
-        s.dialog = .Unsaved(.Some(s.tabs[at].path.clone()))
-    } else { s.close_tab(at) }
+    if !s.tabs[at].dirty { s.close_tab(at) }
+    else if s.tabs[at].held { s.ask_unsaved(at) }
+    else {
+        let path = s.tabs[at].path.clone()
+        s.jobs.push(.Autosave { path: path.clone() })
+        s.jobs.push(.CloseSaved { path })
+    }
+}
+
+/// Asks what to do with text that is not on disk.
+pub fn State.ask_unsaved(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    s.active = at
+    s.dialog = .Unsaved(.Some(s.tabs[at].path.clone()))
+}
+
+/// Queues a quiet save of every note with unwritten text that is not waiting for the user.
+pub fn State.autosave(mut s: State) {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].dirty && !s.tabs[i].held { s.jobs.push(.Autosave { path: s.tabs[i].path.clone() }) }
+    }
+}
+
+/// Changes with every edit of a note waiting to be written, and is 0 when none is.
+pub fn State.unsaved_mark(s: State) -> u64 {
+    let mark: u64 = 0
+    for t in s.tabs { if t.dirty && !t.held { mark += t.buf.rev + 1 } }
+    mark
+}
+
+/// How long the text stays still before it is written.
+pub const QUIET_MS: u64 = 800
+
+/// Watches [[State.unsaved_mark]] and says when the typing has stopped.
+pub struct Quiet { pub seen: u64 = 0, pub since: u64 = 0 }
+
+pub fn Quiet.due(mut q: Quiet, mark: u64, now_ms: u64) -> bool {
+    if mark != q.seen {
+        q.seen = mark
+        q.since = now_ms
+        return false
+    }
+    mark != 0 && now_ms - q.since >= QUIET_MS
 }
 
 pub fn State.dirty_tabs(s: State) -> u64 {
@@ -582,6 +629,7 @@ pub fn Tab.take(mut t: Tab, move d: vault.disk.Doc) {
     t.buf.place(at, false)
     t.saved = d.text.clone()
     t.dirty = false
+    t.held = false
     t.crlf = d.crlf
     t.bom = d.bom
     t.read_only = d.read_only
@@ -774,13 +822,14 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Window { w, h } => { s.w = w; s.h = h }
         .Idle => {}
         .Grab => s.focus_editor(mut cmds)
-        .Close => if s.dirty_tabs() > 0 { s.dialog = .Unsaved(.None) } else { s.jobs.push(.Quit) }
-        .PickFolder => if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true) } else { s.jobs.push(.PickFolder) }
+        .Close => { s.autosave(); s.jobs.push(.Quit) }
+        .PickFolder => { s.autosave(); s.jobs.push(.PickFolder) }
         .OpenVault(root) => { s.loading = true; s.jobs.push(.Load(root)) }
         .Rescan => if !s.root.is_empty() { s.loading = true; s.jobs.push(.Load(s.root.clone())) }
         .Open { path, fresh, line } => s.open(path, fresh, line, true)
         .Link { at, fresh } => s.follow(at, fresh)
         .Tab(at) => if at < s.tabs.len() {
+            s.autosave()
             s.graph = .None
             s.active = at
             let path = s.tabs[at].path.clone()
@@ -790,6 +839,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseTab(at) => s.ask_close(at)
         .CloseActive => s.ask_close(s.active)
         .NextTab(back) => if s.tabs.len() > 1 {
+            s.autosave()
             let n = s.tabs.len()
             s.active = if back { (s.active + n - 1) % n } else { (s.active + 1) % n }
             let path = s.tabs[s.active].path.clone()
@@ -876,6 +926,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
         .Delete => if !s.tabs.is_empty() && s.dialog is .None {
+            // The trash gets the text as it is on screen.
+            s.autosave()
             s.palette = .None
             s.dialog = .Delete(s.active_path())
         }
@@ -956,6 +1008,7 @@ priv fn State.name_ok(mut s: State) {
     }
     if from is .Some(old) {
         if old == rel { s.dialog = .None; return }
+        s.autosave()
         s.jobs.push(.Rename { from: old.clone(), to: rel.clone() })
     } else { s.jobs.push(.Create { path: rel.clone(), text: "" }) }
 }

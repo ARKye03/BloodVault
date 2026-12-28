@@ -40,15 +40,18 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let ready = false
     let grab = false
     let focused = true
+    let quiet = vault.app.Quiet {}
+    let clock = std.time.Timer.start()
     while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
         let host = r.window_handle(.Main)
         if host == 0 { continue }
         let dirty = false
-        // Coming back to the window: another program may have changed the folder.
+        // Leaving the window writes what is pending. Coming back reads what others changed.
         if r.window(.Main) is .Some(info) && info.focused != focused {
             focused = info.focused
-            if focused && !s.root.is_empty() { s.jobs.push(.Refresh) }
+            if !focused { s.autosave() } else if !s.root.is_empty() { s.jobs.push(.Refresh) }
         }
+        if quiet.due(s.unsaved_mark(), clock.elapsed_ns() / 1000000) { s.autosave() }
         provide { vault.page.Metrics.Host(host) } {
             if !ready {
                 ready = true
@@ -67,6 +70,8 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
         if grab { grab = false; let _ = r.send(mut s, .Main, .Grab, vault.app.update) }
         if s.grab { s.grab = false; grab = true; dirty = true }
         if dirty { r.invalidate_all(); r.wake_now() }
+        // Look more often while there is text to write.
+        r.set_idle_wait_ms(if s.unsaved_mark() != 0 { 200 } else { 2000 })
         if s.done { r.request_quit() }
     }
     r.close()

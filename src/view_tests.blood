@@ -207,8 +207,11 @@ test "the keyboard alone finds, opens, edits and saves" {
         assert d.s.active_path() == "work/By keyboard.md"
         write(mut d, "first words")
         assert d.s.tabs[0].buf.text == "first words"
+        // Closing writes the note first.
         press(mut d, .Char('w'), CTRL)
-        assert d.s.dialog is .Unsaved(_)
+        assert d.s.dialog is .None
+        let made = std.sys.Fs.read_regular_bounded("$root/work/By keyboard.md", 1000)?
+        assert std.text.from_utf8_lossy(made.view_of()) == "first words"
     }
 }
 

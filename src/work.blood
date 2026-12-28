@@ -55,6 +55,7 @@ pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sy
 priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     match job {
         .PickFolder => {
+            if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }
             let opts = ui.desktop.OpenFileOptions { title: .Some("Open a folder of notes"), can_choose_files: false, can_choose_directories: true }
             let picked = ui.desktop.open_files(opts) catch { _ => { s.say("The folder picker could not open", true); .None } }
             if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
@@ -70,7 +71,11 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             learn(mut s, path, d.text)
             s.show(path, d, fresh, line, visit, .None)
         }
-        .Save { path, force } => { let _ = save(mut s, path, force) }
+        .Save { path, force } => { let _ = save(mut s, path, force, false) }
+        .Autosave(path) => if s.tab_of(path) is .Some(i) && s.tabs[i].dirty { let _ = save(mut s, path, false, true) }
+        .CloseSaved(path) => if s.tab_of(path) is .Some(i) {
+            if s.tabs[i].dirty { s.ask_unsaved(i) } else { s.close_tab(i) }
+        }
         .Create { path, text } => match vault.disk.create(s.root, path, text) {
             .Done(stamp) => {
                 s.dialog = .None
@@ -106,6 +111,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .Paste => if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
         .Search => search(mut s)
         .Quit => if s.dirty_tabs() == 0 { s.done = true }
+            else if s.dialog is .None { s.dialog = .Unsaved(.None) }
     }
 }
 
@@ -206,7 +212,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     follow_disk(mut s)
 }
 
-priv fn save(mut s: vault.app.State, path: str, force: bool) -> bool needs { std.sys.Fs } {
+priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs } {
     let i = s.tab_of(path) ?? s.tabs.len()
     if i >= s.tabs.len() { return false }
     let text = s.tabs[i].buf.text.clone()
@@ -216,12 +222,18 @@ priv fn save(mut s: vault.app.State, path: str, force: bool) -> bool needs { std
             s.tabs[i].stamp = stamp
             s.tabs[i].saved = text.clone()
             s.tabs[i].touch()
+            s.tabs[i].held = false
             learn(mut s, path, text)
-            s.say("Saved ${vault.path.stem(path)}")
+            if !auto { s.say("Saved ${vault.path.stem(path)}") }
             true
         }
-        .Conflict => { s.dialog = .Conflict(path.clone()); false }
-        .Failed(why) => { s.say("Not saved: $why", true); false }
+        .Conflict => {
+            s.tabs[i].held = true
+            if auto { s.say("${vault.path.stem(path)} changed on disk. Press Ctrl+S to choose which version to keep", true) }
+            else { s.dialog = .Conflict(path.clone()) }
+            false
+        }
+        .Failed(why) => { s.tabs[i].held = true; s.say("Not saved: $why", true); false }
     }
 }
 

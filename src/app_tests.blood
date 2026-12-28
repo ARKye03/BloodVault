@@ -182,7 +182,7 @@ test "a note changed by another program is not overwritten until the user says s
     }
 }
 
-test "closing with unsaved text asks first" {
+test "leaving a note writes it, without asking" {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -190,18 +190,69 @@ test "closing with unsaved text asks first" {
         let s = start(root)?
         send(mut s, .SetMode(.Write))
         send(mut s, .Edit(.Insert("kept ")))
+        // Another note takes the same tab.
+        send(mut s, .Open { path: "Zeta.md", fresh: false, line: .None })
+        assert s.tabs.len() == 1 && on(s) == "Zeta.md"
+        assert get(root, "Home.md")?.starts_with("kept ")
+        send(mut s, .Edit(.Insert("closed ")))
+        send(mut s, .CloseActive)
+        assert s.tabs.is_empty() && s.dialog is .None
+        assert get(root, "Zeta.md")?.starts_with("closed ")
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("quit ")))
+        send(mut s, .Close)
+        assert s.done
+        assert get(root, "Home.md")?.starts_with("quit kept ")
+    }
+}
+
+test "autosave never writes over another program, and nothing is lost on close" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("mine ")))
+        put(root, "Home.md", "theirs")?
+        assert s.unsaved_mark() != 0
+        s.autosave()
+        send(mut s, .Idle)
+        assert get(root, "Home.md")? == "theirs"
+        // No dialog jumps at someone typing, and it does not try again on its own.
+        assert s.dialog is .None && s.note_bad && s.tabs[0].held
+        assert s.unsaved_mark() == 0
+        s.autosave()
+        assert s.jobs.is_empty()
         send(mut s, .Close)
         assert !s.done && s.dialog is .Unsaved(.None)
         send(mut s, .Answer(.Cancel))
-        assert !s.done && s.tabs[0].dirty
-        // An unsaved tab is never replaced by the next note.
+        send(mut s, .CloseActive)
+        assert s.dialog is .Unsaved(_) && s.tabs.len() == 1
+        send(mut s, .Answer(.Cancel))
+        // An unwritten tab is never replaced by the next note.
         send(mut s, .Open { path: "Zeta.md", fresh: false, line: .None })
         assert s.tabs.len() == 2
-        send(mut s, .Close)
-        send(mut s, .Answer(.Save))
-        assert s.done
-        assert get(root, "Home.md")?.starts_with("kept ")
+        send(mut s, .Tab(0))
+        send(mut s, .Save)
+        assert s.dialog is .Conflict(_)
+        send(mut s, .Answer(.Overwrite))
+        assert get(root, "Home.md")?.starts_with("mine ")
+        assert !s.tabs[0].held && !s.tabs[0].dirty
     }
+}
+
+test "the text is written once the typing stops" {
+    let q = vault.app.Quiet {}
+    assert !q.due(0, 0)
+    assert !q.due(5, 1000)
+    assert !q.due(5, 1000 + vault.app.QUIET_MS - 1)
+    // Another key starts the wait again.
+    assert !q.due(6, 1700)
+    assert !q.due(6, 2000)
+    assert q.due(6, 1700 + vault.app.QUIET_MS)
+    assert !q.due(0, 9000)
 }
 
 test "a task box in the preview edits its line" {
