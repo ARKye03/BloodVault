@@ -132,3 +132,31 @@ test "odd input never traps" {
         for w in [60.0f32, 300.0] { assert lay(text, w).h >= 0.0 }
     }
 }
+
+fn lay_pics(text: str) -> vault.page.Page {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        vault.page.build_with(text, 600.0, mut fonts, { _ => true }, { name => if name == "sky.png" { .Some(vault.page.Shot { slot: 7, w: 1200.0, h: 600.0 }) } else { .None } })
+    }
+}
+
+priv fn pics(p: vault.page.Page) -> Vec<(u64, f32, f32)> {
+    let out: Vec<(u64, f32, f32)> = []
+    for l in p.lines { if l.kind is .Pic { slot, w } { out.push((slot, w, l.h)) } }
+    out
+}
+
+test "a picture fits the column and keeps its shape" {
+    let got = pics(lay_pics("Before\n\n![[sky.png]]\n\n![[sky.png|200]] and ![alt](sky.png)"))
+    assert got.len() == 3
+    assert got[0].0 == 7 && got[0].1 == 600.0 && got[0].2 == 312.0
+    assert got[1].1 == 200.0 && got[1].2 == 112.0
+    assert got[2].1 == 600.0
+}
+
+test "a picture that is not there shows its name, and nothing comes from the web" {
+    let p = lay_pics("![[gone.png]]\n\n![alt text](https://example.com/x.png)")
+    assert pics(p).is_empty()
+    assert p.text.contains("gone.png") && p.text.contains("alt text")
+    assert p.wanted.len() == 1 && p.wanted[0] == "gone.png"
+}

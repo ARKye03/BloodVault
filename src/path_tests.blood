@@ -55,3 +55,13 @@ test "only plain web links leave the app" {
         "ms-settings:", "C:\\x.exe", "https://a b", "https://a\"b", " https://a.com", "vbscript:x",
     ] { if is_web_url(bad) { std.r#test.fail_msg("accepted $bad") } }
 }
+
+test "pictures are found beside the note first and never outside the vault" {
+    let files: Vec<str> = ["assets/sky.png", "Astro/sky.png", "Astro/deep/Moon.PNG"]
+    assert vault.path.find_picture(files, "Astro", "sky.png") == .Some("Astro/sky.png")
+    assert vault.path.find_picture(files, "", "sky.png") == .Some("Astro/sky.png") || vault.path.find_picture(files, "", "sky.png") == .Some("assets/sky.png")
+    assert vault.path.find_picture(files, "", "assets/sky.png") == .Some("assets/sky.png")
+    assert vault.path.find_picture(files, "", "moon.png") == .Some("Astro/deep/Moon.PNG")
+    assert vault.path.find_picture(files, "Astro", "../assets/sky.png") == .None
+    assert vault.path.find_picture(files, "", "C:/secret.png") == .None
+}

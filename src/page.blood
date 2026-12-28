@@ -62,7 +62,13 @@ pub enum Kind {
     Code { first: bool, last: bool }
     Row { head: bool, odd: bool, last: bool }
     Prop
+    /// A picture `w` wide, uploaded to the window as `slot`.
+    Pic { slot: u64, w: f32 }
 }
+
+/// An uploaded picture and its size in pixels.
+@derive(Copy)
+pub struct Shot { pub slot: u64, pub w: f32, pub h: f32 }
 
 @derive(Eq, Show)
 pub enum Mark {
@@ -100,6 +106,8 @@ pub struct Page {
     pub targets: Vec<Target> = []
     /// Everything shown, for finding text.
     pub text: str = ""
+    /// Pictures the note asks for, by the name it uses.
+    pub wanted: Vec<str> = []
     pub h: f32 = 0.0
 }
 
@@ -384,6 +392,11 @@ priv struct Spans {
     del: u64 = 0
     link: u32 = NO_LINK
     image: bool = false
+    /// Whether this run may hold pictures of its own, listed in `wanted` with the width asked for.
+    pictures: bool = false
+    wanted: Vec<(str, f32)> = []
+    /// Inside a picture that is shown, whose alternative text is not.
+    skip: bool = false
 }
 
 priv fn Spans.look(s: Spans) -> Look {
@@ -400,7 +413,7 @@ priv fn Spans.look(s: Spans) -> Look {
 
 /// Adds `text` with its runs of spaces and line breaks folded to one space.
 priv fn Spans.add(mut s: Spans, text: str, look: Look) {
-    if text.is_empty() { return }
+    if text.is_empty() || s.skip { return }
     let clean = std.text.with_capacity(text.len())
     let from: u64 = 0
     let n = text.len()
@@ -454,7 +467,10 @@ priv fn Spans.plain(mut s: Spans, text: str, inner: Vec<str>, mut targets: Vec<T
             // `![[note]]` shows as a plain link.
             let cut = if i > from && text.byte(i - 1) == '!' { i - 1 } else { i }
             s.add(text[from..cut].clone(), s.look())
-            s.wiki(inner[k], mut targets, known)
+            let name = vault.scan.link_target(inner[k])
+            if cut < i && s.pictures && vault.path.is_picture(name) {
+                s.wanted.push((move name, asked_width(vault.scan.link_label(inner[k]))))
+            } else { s.wiki(inner[k], mut targets, known) }
             i = end
             from = end
             continue
@@ -517,13 +533,50 @@ priv fn Spans.on(mut s: Spans, ev: md.Inline, inner: Vec<str>, mut targets: Vec<
             else if vault.scan.note_dest(raw) is .Some(name) { s.link = add_target(mut targets, .Note(move name)) }
         }
         .EndLink => s.link = NO_LINK
-        .Image { .. } => s.image = true
-        .EndImage => s.image = false
+        .Image { dest, title: _, safe: _ } => {
+            let raw = std.text.from_utf8_lossy(dest)
+            let name = vault.scan.percent_decode(raw)
+            // Only files of the vault are shown. Nothing is fetched from the network.
+            if s.pictures && !raw.contains("://") && vault.path.is_picture(name) {
+                s.wanted.push((move name, 0.0))
+                s.skip = true
+            } else { s.image = true }
+        }
+        .EndImage => { s.image = false; s.skip = false }
         .Break(kind) => if kind == .Hard {
             s.pieces.push(Piece { text: "", look: s.look(), hard: true })
         } else {
             s.add(" ", s.look())
         }
+    }
+}
+
+/// The width of `![[photo.png|300]]` or `|300x200`, 0 when the label is not one.
+priv fn asked_width(label: str) -> f32 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < label.len() && i < 5 && std.text.is_ascii_digit(label.byte(i)) {
+        n = n * 10 + (label.byte(i) - '0').to_u64()
+        i += 1
+    }
+    if i < label.len() && label.byte(i) != 'x' { return 0.0 }
+    n.to_f32()
+}
+
+priv fn blank(pieces: Vec<Piece>) -> bool {
+    for p in pieces { if p.hard || !p.text.trim().is_empty() { return false } }
+    true
+}
+
+/// A picture on a line of its own, or its name while there is nothing to draw.
+priv fn Flow.picture(mut f: Flow, name: str, asked: f32, shot: Option<Shot>, mut fonts: Fonts) needs { Metrics } {
+    f.page.wanted.push(name.clone())
+    if shot is .Some(p) && p.w > 0.0 {
+        let room = std.num.max(f.right - f.left, 40.0)
+        let w = std.num.min(if asked > 0.0 { asked } else { p.w }, room)
+        f.push(.Pic { slot: p.slot, w }, w * p.h / p.w + 12.0, [], false)
+    } else {
+        f.text([Piece { text: name.clone(), look: Look { ink: .Muted } }], BODY_H, BODY_PT, mut fonts)
     }
 }
 
@@ -665,8 +718,21 @@ priv fn inline(data: [u8], cell: bool, base: Look, move lead: Vec<Piece>, inner:
     move s.pieces
 }
 
+/// [[inline]] for a paragraph, which also lists the pictures in it.
+priv fn paragraph(data: [u8], base: Look, move lead: Vec<Piece>, inner: Vec<str>, mut inl: md.Inlines, mut targets: Vec<Target>, known: |str| -> bool) -> (Vec<Piece>, Vec<(str, f32)>) {
+    let s = Spans { pieces: move lead, base, pictures: true }
+    inl.parse(data, { ev => s.on(ev, inner, mut targets, known) })
+    let wanted = std.mem.replace(mut s.wanted, [])
+    (std.mem.replace(mut s.pieces, []), move wanted)
+}
+
 /// Lays `text` out for a column `width` points wide. `known` says whether a link has a note.
 pub fn build(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool) -> Page needs { Metrics } {
+    build_with(text, width, mut fonts, known, { _ => .None })
+}
+
+/// [[build]] that also draws the pictures `shot` has ready.
+pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>) -> Page needs { Metrics } {
     let f = Flow { right: width }
     let base = vault.scan.body_start(text)
     if base > 0 { f.props(text, mut fonts) }
@@ -740,8 +806,9 @@ pub fn build(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool) -> P
                         skip = callout(std.text.from_utf8_lossy(data), mut lead)
                     }
                     let rest = data[skip..data.len()]
-                    let pieces = inline(rest, false, look, move lead, inner, mut inl, mut f.page.targets, known)
-                    f.text(pieces, BODY_H, BODY_PT, mut fonts)
+                    let (pieces, wanted) = paragraph(rest, look, move lead, inner, mut inl, mut f.page.targets, known)
+                    if wanted.is_empty() || !blank(pieces) { f.text(pieces, BODY_H, BODY_PT, mut fonts) }
+                    for w in wanted { f.picture(w.0, w.1, shot(w.0), mut fonts) }
                 }
                 .Rule => { f.want(18.0); f.push(.Rule, 1.0, [], false); f.gap = 18.0 }
                 .Code { info: _, text: span } => {

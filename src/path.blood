@@ -75,6 +75,36 @@ pub fn contains(root: str, path: str) -> bool {
     same && (p.len() == r.len() || p.byte(r.len()) == '/')
 }
 
+/// Pictures a note can show in place.
+pub fn is_picture(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"] {
+        if low.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// The picture `name` points at from a note in `folder`: beside the note, then from the vault
+/// root, then by file name anywhere. Only paths of `files` come back, so nothing outside the
+/// vault can be named.
+pub fn find_picture(files: Vec<str>, folder: str, name: str) -> Option<str> {
+    let want = clean(name)?
+    if !folder.is_empty() {
+        let near = "$folder/$want"
+        for f in files { if std.text.eq_ignore_ascii_case(f, near) { return .Some(f.clone()) } }
+    }
+    for f in files { if std.text.eq_ignore_ascii_case(f, want) { return .Some(f.clone()) } }
+    let tail = "/$want"
+    let best: u64 = files.len()
+    for i in 0..files.len() {
+        let f: str = files[i].clone()
+        if f.len() <= tail.len() || !f.is_char_boundary(f.len() - tail.len()) { continue }
+        if !std.text.eq_ignore_ascii_case(f[f.len() - tail.len()..f.len()], tail) { continue }
+        if best == files.len() || f.len() < files[best].len() { best = i }
+    }
+    if best < files.len() { .Some(files[best].clone()) } else { .None }
+}
+
 /// The last component without `.md`.
 pub fn stem(rel: str) -> str {
     let base = file_name(rel)
