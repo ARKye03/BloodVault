@@ -462,3 +462,37 @@ test "text picked in the reading view can be copied, and goes away with the text
         assert s.picked_text() == ""
     }
 }
+
+test "the task list ticks boxes in closed and open notes and jumps to their line" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "todo.md", "# T\r\n\r\n- [ ] water the plants\r\n- [ ] call\r\n")?
+        let s = start(root)?
+        send(mut s, .ToggleTasks)
+        assert s.tasks is .Some(b) && b.open == 3 && b.done == 1
+        // Rows are sorted by note: Home.md first, then todo.md.
+        let at: u64 = 0
+        if s.tasks is .Some(b) { for i in 0..b.rows.len() { if b.rows[i].text == "water the plants" { at = i } } }
+        send(mut s, .TaskTick(at))
+        assert get(root, "todo.md")? == "# T\r\n\r\n- [x] water the plants\r\n- [ ] call\r\n"
+        assert s.tasks is .Some(b) && b.open == 2 && b.rows[at].done
+        // A second click clears it again.
+        send(mut s, .TaskTick(at))
+        assert get(root, "todo.md")?.contains("- [ ] water")
+        // Through an open tab, the text on screen changes too.
+        send(mut s, .Open { path: "todo.md", fresh: false, line: .None })
+        assert s.tasks is .None
+        send(mut s, .ToggleTasks)
+        send(mut s, .TaskTick(at))
+        assert s.tabs[s.active].buf.text.contains("- [x] water") && !s.tabs[s.active].dirty
+        assert get(root, "todo.md")?.contains("- [x] water")
+        // Clicking the text opens the note on that line.
+        send(mut s, .TaskOpen(at))
+        assert s.tasks is .None && on(s) == "todo.md"
+        send(mut s, .ToggleTasks)
+        send(mut s, .Escape)
+        assert s.tasks is .None
+    }
+}

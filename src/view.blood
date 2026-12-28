@@ -136,6 +136,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('r'), ctrl, .Rescan)
     v.key(.Char('\\'), ctrl, .ToggleSide)
     v.key(.Char('g'), ctrl, .ToggleGraph)
+    v.key(.Char('t'), ctrl, .ToggleTasks)
     v.key(.F(5), none, .Rescan)
     v.key(.F(2), none, .Rename)
     v.key(.F(3), none, .FindNext(false))
@@ -301,6 +302,8 @@ priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         tabs(s, mut v)
         if s.graph is .Some(g) {
             graph_pane(s, g, mut v)
+        } else if s.tasks is .Some(b) {
+            tasks_pane(s, b, mut v)
         } else if s.tabs.is_empty() {
             let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(MUTED)) })
             v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
@@ -316,6 +319,89 @@ priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                     if s.tabs[s.active].mode == .Write { writer(s, mut v, p.edit, p.h) } else { editor(s, mut v, p.edit, p.h) }
                 }
                 if p.read > 0.0 { preview(s, mut v, p.read, p.h, p.edit > 0.0) }
+            }
+        }
+    }
+}
+
+/// Every task of the vault, note by note.
+priv fn tasks_pane(s: vault.app.State, b: vault.tasks.Board, mut v: ui.View<vault.app.Msg>) {
+    let (w, _h) = s.graph_size()
+    let view_h = s.tasks_view_h()
+    let col = std.num.min(w - 48.0, 760.0)
+    let left = std.num.max((w - col) / 2.0, 24.0)
+    let n = b.rows.len()
+    v.row("head", ui.Box { w: .Fill, h: fixed(vault.app.BAR_H), align: .Center, justify: .End, pad: ui.Insets { right: 16.0 } }) { mut v =>
+        put(mut v, "Tasks", left, vault.app.BAR_H / 2.0, 80.0, 16.0, 2, TEXT)
+        let counts = "${grouped(b.open)} open, ${grouped(b.done)} done"
+        put(mut v, counts, left + 66.0, vault.app.BAR_H / 2.0 + 1.0, 220.0, 12.5, 0, MUTED)
+        choice(mut v, "all", "Show done", 96.0, 28.0, b.all, .TasksShowDone)
+    }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("tasks", ui.Box { w: .Fill, h: fixed(view_h), style: clip }) { mut v =>
+        if n == 0 {
+            v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(MUTED)) })
+                v.text("a", if b.done > 0 { "Everything is ticked" } else { "There are no tasks yet" }, text)
+                v.text("b", "Write - [ ] something in any note", text)
+            }
+        } else {
+            v.list("list", ui.Box { w: .Fill, h: .Fill }, window_of(n, vault.app.TASK_H, b.y, view_h)) { mut v =>
+                let at = window_of(n, vault.app.TASK_H, b.y, view_h)
+                for i in at.first..at.end { task_row(b, mut v, i, left, col) }
+            }
+        }
+        track(mut v, "bar", .Tasks, b.y, n.to_f32() * vault.app.TASK_H + 16.0, view_h)
+    }
+    wheel(mut v, .Tasks)
+}
+
+priv fn task_row(b: vault.tasks.Board, mut v: ui.View<vault.app.Msg>, i: u64, left: f32, col: f32) {
+    if i >= b.rows.len() { return }
+    let mid = vault.app.TASK_H / 2.0
+    v.stack_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TASK_H) }) { mut v =>
+        let hit = v.style(press(6.0))
+        v.col("row", ui.Box { w: fixed(left + col), h: .Fill, pad: ui.Insets { left: left - 8.0 } }) { mut v =>
+            v.rect("hit", box_of(col + 8.0, vault.app.TASK_H, hit))
+        }
+        v.on_click(.TaskOpen(i))
+        v.on_input { move e => match e.kind {
+            .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Tasks, by: dy })
+            _ => .Pass
+        } }
+        if b.rows[i].head {
+            let path: str = b.rows[i].path.clone()
+            let name = fit(mut v, vault.path.stem(path), col * 0.6, 13.5, 2)
+            let nw = v.measure_text(name, ui.Font.sized(13.5, 2))
+            put(mut v, name, left, mid + 3.0, nw, 13.5, 2, TEXT)
+            let dir = vault.path.folder(path)
+            let note = if dir.is_empty() { "${b.rows[i].left} open" } else { "$dir, ${b.rows[i].left} open" }
+            put(mut v, note, left + nw + 12.0, mid + 4.0, col - nw - 12.0, 12.0, 0, MUTED)
+        } else {
+            let done = b.rows[i].done
+            let text = fit(mut v, vault.tasks.shown(b.rows[i].text), col - 34.0, 14.0, 0)
+            put(mut v, text, left + 30.0, mid, col - 34.0, 14.0, 0, if done { MUTED } else { TEXT })
+            if done {
+                let tw = v.measure_text(text, ui.Font.sized(14.0, 0))
+                fill(mut v, left + 30.0, mid + 0.5, tw, 1.0, rgb(MUTED))
+            }
+            let y = mid - 8.0
+            let at = ui.Rect.new(left + 3.0, y, 16.0, 16.0)
+            if done {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(RED), radius: 4.0 })
+                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + 3.0, y - 0.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
+            } else {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
+            }
+            v.col("tick", ui.Box { w: fixed(left + 22.0), h: fixed(y + 19.0), pad: ui.Insets { left: left, top: y - 3.0 } }) { mut v =>
+                let style = v.style(press(4.0))
+                v.rect("hit", box_of(22.0, 22.0, style))
+                v.on_click(.TaskTick(i))
+                v.describe_click_label("Tick the task")
+                v.on_input { move e => match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Tasks, by: dy })
+                    _ => .Pass
+                } }
             }
         }
     }
@@ -477,6 +563,7 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
+        icon_button(mut v, "tasks", "Tasks (Ctrl+T)", .Tasks, s.tasks is .Some(_), .ToggleTasks)
         icon_button(mut v, "graph", "Graph (Ctrl+G)", .Graph, s.graph is .Some(_), .ToggleGraph)
         if n > 0 { icon_button(mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
     }
@@ -865,7 +952,7 @@ priv fn edit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k:
 
 /// The list under the caret while a `[[` link is typed. The editor keeps the keyboard.
 priv fn suggestions(s: vault.app.State, g: vault.suggest.Suggest, mut v: ui.View<vault.app.Msg>) {
-    if s.tabs.is_empty() || s.graph is .Some(_) { return }
+    if s.tabs.is_empty() || s.graph is .Some(_) || s.tasks is .Some(_) { return }
     let i = s.active
     if s.tabs[i].mode == .Read || s.tabs[i].rows.is_empty() || g.path != s.tabs[i].path || g.caret != s.tabs[i].buf.caret { return }
     let p = s.panes()

@@ -98,6 +98,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         }
         .Picture(path) => picture(mut s, path, host)
         .Refresh => refresh(mut s)
+        .Tick { path, line, text } => tick(mut s, path, line, text)
         .Trash(path) => {
             if vault.disk.trash(s.root, path) is .Some(why) { s.say("Not deleted: $why", true); return }
             s.forget(path)
@@ -234,6 +235,36 @@ priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool
             false
         }
         .Failed(why) => { s.tabs[i].held = true; s.say("Not saved: $why", true); false }
+    }
+}
+
+/// Flips a task box from the list, through the tab when the note is open.
+priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs } {
+    if s.tab_of(path) is .Some(i) {
+        if s.tabs[i].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+        if vault.tasks.box_at(s.tabs[i].buf.text, line, expect) is .Some(at) {
+            s.tabs[i].flip(at)
+            let _ = save(mut s, path, false, true)
+        } else { s.say("That task has changed. Open the note to see it", true) }
+        return
+    }
+    let d = vault.disk.open(s.root, path) catch {
+        std.sys.IoError { kind, path: _ } => { s.say("${vault.path.stem(path)} could not be read: $kind", true); return }
+    }
+    if vault.tasks.box_at(d.text, line, expect) is .Some(at) {
+        if d.read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+        let mark: str = if d.text.byte(at + 1) == ' ' { "x" } else { " " }
+        let text = "${d.text[0..at + 1]}$mark${d.text[at + 2..d.text.len()]}"
+        let next = vault.disk.Doc { text: text.clone(), crlf: d.crlf, bom: d.bom, read_only: false, stamp: d.stamp }
+        match vault.disk.save(s.root, path, next) {
+            .Done(_) => learn(mut s, path, text)
+            .Conflict => s.say("${vault.path.stem(path)} changed on disk. Try again", true)
+            .Failed(why) => s.say("Not saved: $why", true)
+        }
+    } else {
+        // The list is older than the file: show what is there now.
+        learn(mut s, path, d.text)
+        s.say("That task has changed. The list is up to date now", true)
     }
 }
 

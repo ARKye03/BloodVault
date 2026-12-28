@@ -4,6 +4,7 @@ namespace vault.app
 
 pub const EDIT_PT: f32 = 14.0
 pub const ROW_H: f32 = 24.0
+pub const TASK_H: f32 = 30.0
 pub const PAD_X: f32 = 32.0
 pub const PAD_TOP: f32 = 22.0
 pub const PAD_END: f32 = 120.0
@@ -28,7 +29,7 @@ pub enum Mode { Read, Write, Split }
 pub enum Side { Files, Tags }
 
 @derive(Copy, Eq, Show)
-pub enum Area { Tree, Edit, Read, Backs }
+pub enum Area { Tree, Edit, Read, Backs, Tasks }
 
 @derive(Eq, Show)
 pub enum Op {
@@ -111,6 +112,10 @@ pub enum Msg {
     Answer { choice: Choice }
     Edit { op: Op }
     ToggleGraph
+    ToggleTasks
+    TasksShowDone
+    TaskTick { at: u64 }
+    TaskOpen { at: u64 }
     GraphPress { x: f32, y: f32 }
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
@@ -134,6 +139,8 @@ pub enum Job {
     /// Read the folder again and only change what is on screen if something changed there.
     Refresh
     Trash { path: str }
+    /// Flip the box on `line` of `path`, if it still says `text`.
+    Tick { path: str, line: u32, text: str }
     Url { url: str }
     Copy { text: str }
     Paste
@@ -256,6 +263,8 @@ pub struct State {
     pub done: bool = false
     /// The graph takes the place of the note while it is open.
     pub graph: Option<vault.graph.Graph> = .None
+    /// The list of tasks, while it takes the place of the note.
+    pub tasks: Option<vault.tasks.Board> = .None
     /// Open while a `[[` link is being typed.
     pub suggest: Option<vault.suggest.Suggest> = .None
     /// Picture files of the vault.
@@ -280,7 +289,7 @@ pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, p
 
 pub fn State.panes(s: State) -> Panes {
     let side = if s.side_open { SIDE_W } else { 0.0 }
-    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None { INFO_W } else { 0.0 }
+    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None { INFO_W } else { 0.0 }
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
     let find = if s.find is .Some(_) { FIND_H } else { 0.0 }
@@ -313,10 +322,76 @@ priv fn State.toggle_graph(mut s: State) {
     if s.graph is .Some(_) { s.graph = .None; return }
     if s.root.is_empty() || !(s.dialog is .None) { return }
     s.palette = .None
+    s.tasks = .None
     let g = vault.graph.Graph.build(s.ix, s.ix_rev)
     s.graph = .Some(move g)
     let (w, h) = s.graph_size()
     s.frame_graph(w, h)
+}
+
+priv fn State.toggle_tasks(mut s: State) {
+    if s.tasks is .Some(_) { s.tasks = .None; return }
+    if s.root.is_empty() || !(s.dialog is .None) { return }
+    s.autosave()
+    s.palette = .None
+    s.graph = .None
+    s.tasks = .Some(vault.tasks.Board {})
+}
+
+/// Follows the index while the list of tasks is up.
+priv fn State.sync_tasks(mut s: State) -> bool {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        let stale = b.rev != s.ix_rev
+        if stale { b.read(s.ix); b.rev = s.ix_rev }
+        b.y = clamp(b.y, b.rows.len().to_f32() * TASK_H + 16.0 - s.tasks_view_h())
+        s.tasks = .Some(move b)
+        return stale
+    }
+    false
+}
+
+pub fn State.tasks_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - STATUS_H - BAR_H, 60.0) }
+
+priv fn State.show_done(mut s: State) {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        b.all = !b.all
+        b.kept.clear()
+        b.rev = 0
+        s.tasks = .Some(move b)
+    }
+}
+
+/// A box ticked in the list.
+priv fn State.tick_task(mut s: State, at: u64) {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        if at < b.rows.len() && !b.rows[at].head {
+            let path: str = b.rows[at].path.clone()
+            let line = b.rows[at].line
+            b.kept.push((path.clone(), line))
+            s.jobs.push(.Tick { path: move path, line, text: b.rows[at].text.clone() })
+        }
+        s.tasks = .Some(move b)
+    }
+}
+
+/// Opens the note of row `at`, on the line of the task.
+priv fn State.open_task(mut s: State, at: u64) {
+    let found: Option<(str, Option<u32>)> = if s.tasks is .Some(b) && at < b.rows.len() {
+        .Some((b.rows[at].path.clone(), if b.rows[at].head { .None } else { .Some(b.rows[at].line) }))
+    } else { .None }
+    if found is .Some((path, line)) { s.open(path, false, line, true) }
+}
+
+/// Ticks or clears the box at `at`, leaving the caret where it was.
+pub fn Tab.flip(mut t: Tab, at: u64) {
+    let caret = t.buf.caret
+    let b = t.buf.text.byte(at + 1)
+    t.buf.replace(at + 1, at + 2, if b == ' ' { "x" } else { " " })
+    t.buf.place(caret, false)
+    t.touch()
 }
 
 priv fn State.frame_graph(mut s: State, w: f32, h: f32) {
@@ -406,6 +481,7 @@ pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit
     s.autosave()
     s.palette = .None
     s.graph = .None
+    s.tasks = .None
     s.reveal_in_tree(path)
     if s.tab_of(path) is .Some(i) {
         s.active = i
@@ -477,6 +553,7 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.find = .None
     s.dialog = .None
     s.graph = .None
+    s.tasks = .None
     s.tree_y = 0.0
     if s.ix.len() == 0 { return }
     let first: u64 = 0
@@ -915,6 +992,14 @@ priv fn State.scroll(mut s: State, area: Area, by: f32) {
     match area {
         .Tree => s.tree_y = clamp(s.tree_y + by, s.tree_len().to_f32() * TREE_H + 12.0 - s.tree_view_h())
         .Backs => s.backs_y = clamp(s.backs_y + by, s.backs.len().to_f32() * BACK_H + 12.0 - s.backs_view_h())
+        .Tasks => {
+            let view = s.tasks_view_h()
+            let open = std.mem.replace(mut s.tasks, .None)
+            if move open is .Some(b) {
+                b.y = clamp(b.y + by, b.rows.len().to_f32() * TASK_H + 16.0 - view)
+                s.tasks = .Some(move b)
+            }
+        }
         .Edit => if !s.tabs.is_empty() {
             let i = s.active
             s.tabs[i].edit_y = clamp(s.tabs[i].edit_y + by, s.tabs[i].edit_h() - p.h)
@@ -957,6 +1042,7 @@ priv fn State.leave_overlay(mut s: State) -> bool {
     if s.palette is .Some(_) { s.palette = .None; return true }
     if s.find is .Some(_) { s.find = .None; return true }
     if s.graph is .Some(_) { s.graph = .None; return true }
+    if s.tasks is .Some(_) { s.tasks = .None; return true }
     if !s.tabs.is_empty() && !s.picked_text().is_empty() {
         let i = s.active
         s.tabs[i].picked = (0, 0)
@@ -1020,6 +1106,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tab(at) => if at < s.tabs.len() {
             s.autosave()
             s.graph = .None
+            s.tasks = .None
             s.active = at
             let path = s.tabs[at].path.clone()
             s.reveal_in_tree(path)
@@ -1142,6 +1229,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
         .Edit(op) => s.edit(op)
         .ToggleGraph => s.toggle_graph()
+        .ToggleTasks => s.toggle_tasks()
+        .TasksShowDone => s.show_done()
+        .TaskTick(at) => s.tick_task(at)
+        .TaskOpen(at) => { s.open_task(at); s.focus_editor(mut cmds) }
         .GraphPress { x, y } => s.touch_graph(.GraphPress { x, y })
         .GraphMove { x, y } => s.touch_graph(.GraphMove { x, y })
         .GraphRelease { x, y } => s.touch_graph(.GraphRelease { x, y })
@@ -1173,12 +1264,14 @@ priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
     let (total, view): (f32, f32) = match area {
         .Tree => (s.tree_len().to_f32() * TREE_H, s.tree_view_h())
         .Backs => (s.backs.len().to_f32() * BACK_H, s.backs_view_h())
+        .Tasks => (if s.tasks is .Some(b) { b.rows.len().to_f32() * TASK_H } else { return }, s.tasks_view_h())
         .Edit => if s.tabs.is_empty() { return } else { (s.tabs[s.active].edit_h(), s.panes().h) }
         .Read => if s.tabs.is_empty() { return } else { (s.tabs[s.active].read_h(), s.panes().h) }
     }
     let now: f32 = match area {
         .Tree => s.tree_y
         .Backs => s.backs_y
+        .Tasks => if s.tasks is .Some(b) { b.y } else { return }
         .Edit => s.tabs[s.active].edit_y
         .Read => s.tabs[s.active].read_y
     }
@@ -1351,6 +1444,7 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     s.scroll(.Backs, 0.0)
     let changed = ix != s.tree_key.ix || folds != s.tree_key.folds || tag != s.tree_key.name || path != s.backs_key.name || tree_y != s.tree_y || backs_y != s.backs_y
     if s.sync_graph() { changed = true }
+    if s.sync_tasks() { changed = true }
     if s.tabs.is_empty() { return changed }
     let i = s.active
     let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
