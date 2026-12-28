@@ -42,6 +42,7 @@ priv fn remember(root: str) needs { std.sys.Fs, std.sys.Env } {
 
 /// Runs every queued job. Returns whether there were any.
 pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
     if s.jobs.is_empty() { return false }
     // A job may queue another, such as picking a folder and then reading it.
     while !s.jobs.is_empty() {
@@ -90,6 +91,13 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             learn(mut s, path, d.text)
             if s.tab_of(path) is .Some(i) { s.tabs[i].take(d) }
         }
+        .Picture(path) => picture(mut s, path, host)
+        .Refresh => refresh(mut s)
+        .Trash(path) => {
+            if vault.disk.trash(s.root, path) is .Some(why) { s.say("Not deleted: $why", true); return }
+            s.forget(path)
+            s.say("Moved ${vault.path.stem(path)} to ${vault.disk.TRASH}")
+        }
         .Url(url) => {
             if !vault.path.is_web_url(url) { return }
             ui.desktop.open_url(url) catch { _ => s.say("The browser could not open that link", true) }
@@ -99,6 +107,55 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .Search => search(mut s)
         .Quit => if s.dirty_tabs() == 0 { s.done = true }
     }
+}
+
+/// Longest side of an uploaded picture. Larger ones are averaged down first.
+priv const PICTURE_SIDE: u64 = 1600
+
+/// Reads a picture of the vault and hands it to the window.
+priv fn picture(mut s: vault.app.State, path: str, host: u64) needs { std.sys.Fs, ui.WindowHost } {
+    let data = vault.disk.read_picture(s.root, path) catch {
+        std.sys.IoError { .. } => { s.say("${vault.path.file_name(path)} could not be read", true); return }
+    }
+    let img = image.decode(data.view_of(), image.Caps { max_pixels: 40_000_000 }) catch {
+        _ => { s.say("${vault.path.file_name(path)} is not a picture that can be shown", true); return }
+    }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    if w == 0 || h == 0 { return }
+    let k = (std.num.max(w, h) + PICTURE_SIDE - 1) / PICTURE_SIDE
+    let slot = if k <= 1 { ui.WindowHost.image(host, 0, img.pixels.view_of(), w, h) } else {
+        let small = shrink(img.pixels.view_of(), w, h, k)
+        ui.WindowHost.image(host, 0, small.view_of(), std.num.max(w / k, 1), std.num.max(h / k, 1))
+    }
+    if slot != 0 { s.picture_ready(path, slot, w.to_f32(), h.to_f32()) }
+}
+
+/// Averages every `k` by `k` block of RGBA pixels.
+priv fn shrink(px: [u8], w: u64, h: u64, k: u64) -> Vec<u8> {
+    let nw = std.num.max(w / k, 1)
+    let nh = std.num.max(h / k, 1)
+    let out: Vec<u8> = Vec.with_capacity(nw * nh * 4)
+    for y in 0..nh {
+        for x in 0..nw {
+            for c in 0..4 {
+                let sum: u64 = 0
+                let n: u64 = 0
+                for dy in 0..k {
+                    let yy = y * k + dy
+                    if yy >= h { break }
+                    for dx in 0..k {
+                        let xx = x * k + dx
+                        if xx >= w { break }
+                        sum += px[(yy * w + xx) * 4 + c].to_u64()
+                        n += 1
+                    }
+                }
+                out.push((sum / std.num.max(n, 1)).to_u8())
+            }
+        }
+    }
+    out
 }
 
 /// Puts `text` in the index when it differs from what is there.
@@ -119,12 +176,34 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
     let known = s.root == root
     s.loaded(root, got)
     if !known { remember(root) }
-    // Open notes nobody has touched follow the disk. Edited ones keep their text.
+    follow_disk(mut s)
+}
+
+/// Open notes nobody has touched follow the disk. Edited ones keep their text.
+priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
     for i in 0..s.tabs.len() {
         if s.tabs[i].dirty { continue }
         let d = vault.disk.open(s.root, s.tabs[i].path) catch { std.sys.IoError { .. } => continue }
         if d.stamp != s.tabs[i].stamp { s.tabs[i].take(d) }
     }
+}
+
+/// Notices what other programs did to the folder.
+priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if s.root.is_empty() { return }
+    // A folder that cannot be read right now is left as it was.
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
+    let same = got.index.len() == s.ix.len() && got.index.folders.len() == s.ix.folders.len() && got.pictures.len() == s.files.len()
+    let i: u64 = 0
+    while same && i < got.index.len() {
+        if s.ix.find_path(got.index.notes[i].path) is .Some(id) {
+            same = plain(s.ix.notes[id.to_u64()].text) == plain(got.index.notes[i].text)
+        } else { same = false }
+        i += 1
+    }
+    if same { return }
+    s.loaded(s.root.clone(), got)
+    follow_disk(mut s)
 }
 
 priv fn save(mut s: vault.app.State, path: str, force: bool) -> bool needs { std.sys.Fs } {
