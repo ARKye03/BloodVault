@@ -1,0 +1,12 @@
+namespace vault
+
+test "only a folder or nothing opens the window" {
+    assert parse([]) == .Open { folder: "" }
+    assert parse(["C:/notes"]) == .Open { folder: "C:/notes" }
+    assert parse(["--version"]) == .Version
+    assert parse(["-h"]) == .Help
+    assert parse(["--bench", "v", "one", "two words"]) == .Bench { folder: "v", queries: ["one", "two words"] }
+    assert parse(["--bench"]) is .Wrong { why: _ }
+    assert parse(["--benhc", "v"]) is .Wrong { why: _ }
+    assert parse(["a", "b"]) is .Wrong { why: _ }
+}
