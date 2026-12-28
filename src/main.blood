@@ -23,13 +23,14 @@ priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
     })
     sh.on_close(.Close)
     sh.on_change { info => .Window { w: info.w, h: info.h } }
-    sh.every("ram", std.time.seconds(2), .Idle)
 }
 
 priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let r = ui.app.Runner.open<Win, vault.app.Msg>()
     r.font(vault.page.ITALIC, "SegoeUI-Italic")
     r.font(vault.page.BOLD_ITALIC, "SegoeUI-BoldItalic")
+    // Wake now and then for the memory figure. A frame is drawn only when it changed.
+    r.set_idle_wait_ms(2000)
     let s = vault.app.State.new()
     if !root.is_empty() {
         s.loading = true
