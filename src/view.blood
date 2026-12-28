@@ -14,7 +14,9 @@ priv const LINK: u32 = 0xf2777a
 priv const CODE_BACK: u32 = 0x0f1012
 
 priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
-priv fn tint(c: u32, a: f32) -> ui.Color { ui.Color.from_rgb(c, a) }
+/// A see-through wash for the dark theme. The host blends in linear light, where a small alpha
+/// looks several times stronger than its number, so `a` is given as the eye sees it.
+priv fn tint(c: u32, a: f32) -> ui.Color { ui.Color.from_rgb(c, std.f32.pow(a, 1.8)) }
 priv fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
 priv fn box_of(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: fixed(w), h: fixed(h), style } }
 
@@ -81,7 +83,7 @@ priv fn track(mut v: ui.View<vault.app.Msg>, key: str, area: vault.app.Area, y: 
         if total > view + 1.0 {
             let size = std.num.max(view * view / total, 28.0)
             let at = (view - size) * std.num.min(y / (total - view), 1.0)
-            fill(mut v, 3.0, at, 4.0, size, tint(0xffffff, 0.16), 2.0)
+            fill(mut v, 3.0, at, 4.0, size, tint(0xffffff, 0.24), 2.0)
         }
     }
     if total <= view + 1.0 { return }
@@ -461,7 +463,7 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
             let color = rgb(ink_of(g.look.ink))
             let _ = v.paint_text(g.text, ui.PaintText { at: ui.Rect.new(x + g.x, g.y, g.w + 8.0, g.look.size * 1.4), color, font: ui.Font.sized(g.look.size, g.look.face) })
             if g.look.link != vault.page.NO_LINK && g.look.ink != .Tag {
-                fill(mut v, x + g.x, g.y + g.look.size * 1.3, g.w, 1.0, tint(ink_of(g.look.ink), 0.45))
+                fill(mut v, x + g.x, g.y + g.look.size * 1.3, g.w, 1.0, tint(ink_of(g.look.ink), 0.6))
             }
             if g.look.strike { fill(mut v, x + g.x, g.y + g.look.size * 0.75, g.w, 1.0, color) }
         }
@@ -493,16 +495,16 @@ priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: 
 priv fn marker(mut v: ui.View<vault.app.Msg>, l: vault.page.Line, left: f32) {
     match l.mark {
         .None => {}
-        .Bullet(x) => fill(mut v, left + x + 8.0, 10.0, 5.0, 5.0, rgb(RED), 2.5)
+        .Bullet(x) => fill(mut v, left + x + 8.0, 11.0, 5.0, 5.0, rgb(RED), 2.5)
         .Number { x, text } => {
             let w = v.measure_text(text, ui.Font.sized(14.0, 0))
             put(mut v, text, left + x + 19.0 - w, 12.5, w, 14.0, 0, MUTED)
         }
         .Task { x, done, link: _ } => {
-            let at = ui.Rect.new(left + x + 1.0, 4.0, 16.0, 16.0)
+            let at = ui.Rect.new(left + x + 1.0, 5.0, 16.0, 16.0)
             if done {
                 let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(RED), radius: 4.0 })
-                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + x + 1.0, 3.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
+                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + x + 1.0, 4.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
             } else {
                 let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
             }
@@ -529,7 +531,7 @@ priv fn page_hits(f: vault.app.Find, mut v: ui.View<vault.app.Msg>, l: vault.pag
                 let font = ui.Font.sized(g.look.size, g.look.face)
                 let x0 = v.measure_text(g.text[0..a - g.at], font)
                 let x1 = v.measure_text(g.text[0..z - g.at], font)
-                fill(mut v, x + g.x + x0 - 1.0, g.y - 1.0, x1 - x0 + 2.0, g.look.size * 1.45, tint(if j == f.at { RED } else { 0xe5b838 }, if j == f.at { 0.6 } else { 0.28 }), 3.0)
+                fill(mut v, x + g.x + x0 - 1.0, g.y - 1.0, x1 - x0 + 2.0, g.look.size * 1.45, tint(if j == f.at { RED } else { 0xe5b838 }, if j == f.at { 0.7 } else { 0.38 }), 3.0)
             }
             j += 1
         }
@@ -654,14 +656,14 @@ priv fn edit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k:
         // A draw can run between a key and the new layout.
         if row.end <= s.tabs[tab].buf.text.len() {
             let (a, z) = s.tabs[tab].buf.selection()
-            if here && a == z { fill(mut v, 0.0, 0.0, w, h, tint(0xffffff, 0.025)) }
+            if here && a == z { fill(mut v, 0.0, 0.0, w, h, tint(0xffffff, 0.045)) }
             if s.find is .Some(f) {
                 for j in 0..f.hits.len() {
                     if f.hits[j].1 <= row.start { continue }
                     if f.hits[j].0 >= row.end { break }
                     let from = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.max(f.hits[j].0, row.start)).to_f32()
                     let to = vault.edit.cols_between(s.tabs[tab].buf.text, row.start, std.num.min(f.hits[j].1, row.end)).to_f32()
-                    fill(mut v, vault.app.PAD_X + from * cell, 2.0, (to - from) * cell, h - 4.0, tint(0xe5b838, 0.28), 3.0)
+                    fill(mut v, vault.app.PAD_X + from * cell, 2.0, (to - from) * cell, h - 4.0, tint(0xe5b838, 0.38), 3.0)
                 }
             }
             if z > a && a <= row.end && z > row.start {
@@ -857,7 +859,7 @@ priv fn status(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
 
 /// The dimmed window behind a card. A click outside the card closes it.
 priv fn scrim(mut v: ui.View<vault.app.Msg>) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(tint(0x000000, 0.5)) })
+    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.5)) })
 }
 
 priv fn card(mut v: ui.View<vault.app.Msg>) -> ui.StyleId {
@@ -878,7 +880,7 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.col("palette", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 84.0 }, style: back }) { mut v =>
         let style = card(mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
-            let plain = v.style(ui.Style { overlay: true, color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
+            let plain = v.style(ui.Style { overlay: true, bg: .Some(rgb(SURFACE)), color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
             v.field("query", "Search names, text and #tags", query, ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
             v.on_key(.Down, ui.Mods {}, .Step(1))
             v.on_key(.Up, ui.Mods {}, .Step(-1))
@@ -951,13 +953,7 @@ priv fn hit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f3
 /// `line` from a little before its first match, so the match is always on screen.
 priv fn excerpt(line: str, terms: Vec<str>) -> str {
     for t in terms {
-        if vault.search.find_in_line(line, t) is .Some((a, _z)) {
-            if a <= 48 { return line.clone() }
-            let near = std.text.floor_char_boundary(line, a - 32)
-            let from = std.bytes.find_byte(line, near, a, ' ')
-            let start = if from < a { from + 1 } else { near }
-            return "\u{2026}${line[start..line.len()]}"
-        }
+        if vault.search.find_in_line(line, t) is .Some((a, _z)) { return vault.search.from_near(line, a) }
     }
     line.clone()
 }
