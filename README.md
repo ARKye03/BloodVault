@@ -52,6 +52,10 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 `Ctrl` with a click, or the middle button, opens a link or a result in a new tab.
 
+## Download
+
+Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. There is no installer. It needs 64-bit Windows and the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe), which many PCs already have. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
+
 ## Build
 
 You need Blood 0.0.25, and Clang and LLD 22 for the native part of its UI package.
