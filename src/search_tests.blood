@@ -1,0 +1,81 @@
+namespace vault.search
+
+priv fn sample() -> vault.index.Index {
+    vault.index.build([
+        vault.index.Note.new("Garden.md", "tomatoes and basil\nwater the ÍNDICE bed #home/garden"),
+        vault.index.Note.new("Index.md", "main page"),
+        vault.index.Note.new("Work/Meeting notes.md", "talk about garden budget #work"),
+        vault.index.Note.new("Work/Budget.md", "numbers\n\nmore numbers\ngarden line #work #home"),
+    ], ["Work"])
+}
+
+priv fn names(ix: vault.index.Index, q: str) -> str {
+    let out = ""
+    for h in run(ix, q).hits { out.push("${ix.notes[h.note.to_u64()].name}:${h.line} ") }
+    out.trim()
+}
+
+test "names rank above text and lines point at the match" {
+    let ix = sample()
+    assert names(ix, "garden") == "Garden:1 Budget:3 Meeting notes:0"
+    assert names(ix, "indice") == "Garden:1"
+    assert names(ix, "meet") == "Meeting notes:0"
+}
+
+test "every term must match and quotes join words" {
+    let ix = sample()
+    assert names(ix, "garden numbers") == "Budget:3"
+    assert names(ix, "\"garden budget\"") == "Meeting notes:0"
+    assert names(ix, "garden zebra") == ""
+}
+
+test "tag terms filter, alone or with text" {
+    let ix = sample()
+    assert names(ix, "#work") == "Budget:0 Meeting notes:0"
+    assert names(ix, "#home") == "Garden:0 Budget:0"
+    assert names(ix, "#work numbers") == "Budget:0"
+    assert run(ix, "#nope").total == 0
+}
+
+test "short typos in names still match" {
+    let ix = sample()
+    assert names(ix, "mtng") == "Meeting notes:0"
+    assert names(ix, "") == ""
+}
+
+test "tag filter includes nested tags" {
+    let ix = sample()
+    assert with_tag(ix, "home").len() == 2
+    assert with_tag(ix, "HOME/garden").len() == 1
+    assert !tag_is("homework", "home")
+}
+
+test "highlight ranges survive accents" {
+    let line = "water the ÍNDICE bed"
+    let (a, b) = find_in_line(line, "indice") ?? (0, 0)
+    assert line[a..b] == "ÍNDICE"
+    assert find_in_line("plain text", "text") == .Some((6, 10))
+    assert find_in_line("plain", "zz").is_none()
+}
+
+test "5,000 synthetic notes index, link and search correctly" {
+    let notes: Vec<vault.index.Note> = []
+    for i in 0..5000 {
+        let text = "Note body $i\nlinks [[Note ${(i + 1) % 5000}]] and [[Note ${(i * 7) % 5000}]]\n#group/${i % 10}x\n"
+        if i % 1000 == 0 { text.push("a rare heliotrope sighting\n") }
+        notes.push(vault.index.Note.new("Area ${i % 20}/Note $i.md", move text))
+    }
+    let ix = vault.index.build(move notes, [])
+    assert ix.len() == 5000
+    assert ix.tags.len() == 10 && ix.tags[0].count == 500
+    let rare = run(ix, "heliotrope")
+    assert rare.total == 5
+    for h in rare.hits { assert h.line == 3 }
+    assert run(ix, "note body").total == 5000
+    assert run(ix, "note body").hits.len() == LIMIT
+    let ten = ix.find_path("Area 10/Note 10.md") ?? vault.index.NONE
+    let backs = ix.backlinks(ten)
+    // Note 9 links forward to it and exactly one i has i * 7 = 10 mod 5000.
+    assert backs.len() == 2
+    for n in ix.notes { for t in n.to { if t == vault.index.NONE { std.r#test.fail_msg(n.path) } } }
+}
