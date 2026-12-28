@@ -1,2 +1,101 @@
+/// BloodVault: `bloodvault [FOLDER]` opens a window, `bloodvault --bench FOLDER` measures without one.
 namespace vault
-pub fn main() -> u8 { 0 }
+
+priv const VERSION: str = "0.1.0"
+priv const USAGE: str = "usage: bloodvault [FOLDER]\n       bloodvault --bench FOLDER [QUERY ...]\n       bloodvault --version\n"
+
+@derive(Copy, Eq, Show)
+priv enum Win { Main }
+
+/// A closed pipe is the reader's choice, not a failure of ours.
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => {} } }
+priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
+    let name = vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/'))
+    let title = if name.is_empty() { "BloodVault" } else { "$name - BloodVault" }
+    sh.window_with(.Main, title, ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1280.0, h: 800.0 }
+            min: .Some(ui.app.Size { w: 720.0, h: 420.0 })
+            close: .Ask
+        }
+    })
+    sh.on_close(.Close)
+    sh.on_change { info => .Window { w: info.w, h: info.h } }
+    sh.every("ram", std.time.seconds(2), .Idle)
+}
+
+priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    let r = ui.app.Runner.open<Win, vault.app.Msg>()
+    r.font(vault.page.ITALIC, "SegoeUI-Italic")
+    r.font(vault.page.BOLD_ITALIC, "SegoeUI-BoldItalic")
+    let s = vault.app.State.new()
+    if !root.is_empty() {
+        s.loading = true
+        s.jobs.push(.Load(root.clone()))
+    }
+    let fonts = vault.page.Fonts.new()
+    let ready = false
+    let grab = false
+    while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
+        let host = r.window_handle(.Main)
+        if host == 0 { continue }
+        let dirty = false
+        provide { vault.page.Metrics.Host(host) } {
+            if !ready {
+                ready = true
+                s.cell = vault.page.Metrics.width("0".repeat(64), vault.page.MONO, vault.app.EDIT_PT) / 64.0
+                if r.window(.Main) is .Some(info) && info.w > 0.0 { s.w = info.w; s.h = info.h }
+                dirty = true
+            }
+            if vault.work.run(mut s, host) { dirty = true }
+            if s.sync(mut fonts) { dirty = true }
+        }
+        let ram = (std.perf.rss_bytes() ?? 0) / 1048576
+        if ram != s.ram_mb { s.ram_mb = ram; dirty = true }
+        // The editor can only take the keyboard once a frame has drawn it.
+        if grab { grab = false; let _ = r.send(mut s, .Main, .Grab, vault.app.update) }
+        if s.grab { s.grab = false; grab = true; dirty = true }
+        if dirty { r.invalidate_all(); r.wake_now() }
+        if s.done { r.request_quit() }
+    }
+    r.close()
+    0
+}
+
+priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let got = vault.disk.load(root) catch {
+        std.sys.IoError { kind, path } => { complain("bloodvault: $path: $kind"); return 1 }
+    }
+    let total = got.list_ns + got.read_ns + got.link_ns
+    say("{\"notes\":${got.index.len()},\"index_ms\":${total.to_f64() / 1.0e6},\"list_ms\":${got.list_ns.to_f64() / 1.0e6},\"read_ms\":${got.read_ns.to_f64() / 1.0e6},\"link_ms\":${got.link_ns.to_f64() / 1.0e6}}\n")
+    for q in queries {
+        for _ in 0..5 {
+            let t = std.time.Timer.start()
+            let found = vault.search.run(got.index, q)
+            let took = t.elapsed_ns()
+            say("{\"query\":\"$q\",\"matches\":${found.total},\"ms\":${took.to_f64() / 1.0e6}}\n")
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let first: str = if args.len() > 1 { args[1].clone() } else { "" }
+        if first == "--version" { say("bloodvault $VERSION\n"); return 0 }
+        if first == "--help" || first == "-h" { say(USAGE); return 0 }
+        if first == "--bench" {
+            if args.len() < 3 { complain(USAGE); return 2 }
+            let queries: Vec<str> = []
+            for i in 3..args.len() { queries.push(args[i].clone()) }
+            return bench(args[2], queries)
+        }
+        let root = if first.is_empty() { vault.work.last_vault() } else {
+            vault.work.tidy(std.sys.Fs.resolve(first) catch { std.sys.IoError { .. } => first.clone() })
+        }
+        provide { ui.WindowHost, ui.desktop.Host.Live } { window(root) }
+    }
+}
