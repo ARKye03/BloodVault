@@ -41,6 +41,80 @@ priv fn on(s: vault.app.State) -> str { s.active_path() }
 /// Current match and match count of the find bar.
 priv fn found(s: vault.app.State) -> (u64, u64) { if s.find is .Some(f) { (f.at, f.hits.len()) } else { (0, 0) } }
 
+test "deleting asks first and moves the note to the trash of the vault" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "work/Plan.md", fresh: false, line: .None })
+        send(mut s, .Delete)
+        send(mut s, .Answer(.Cancel))
+        assert s.ix.len() == 5
+        send(mut s, .Delete)
+        send(mut s, .Answer(.Delete))
+        assert s.ix.len() == 4 && s.ix.find_path("work/Plan.md") == .None
+        assert s.tabs.is_empty()
+        assert !std.sys.Fs.exists("$root/work/Plan.md")?
+        assert get(root, ".trash/Plan.md")?.starts_with("---")
+        // A second note of the same name does not replace the first.
+        put(root, "Plan.md", "again")?
+        send(mut s, .Refresh)
+        send(mut s, .Open { path: "Plan.md", fresh: false, line: .None })
+        send(mut s, .Delete)
+        send(mut s, .Answer(.Delete))
+        assert get(root, ".trash/Plan 2.md")? == "again"
+    }
+}
+
+test "coming back to the window picks up what other programs did" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        let rev = s.ix_rev
+        send(mut s, .Refresh)
+        assert s.ix_rev == rev
+        put(root, "Home.md", "# Changed outside\n")?
+        put(root, "New.md", "[[Home]]")?
+        send(mut s, .Refresh)
+        assert s.ix.len() == 6
+        assert s.tabs[0].buf.text == "# Changed outside\n"
+        // Text that is not saved yet is never replaced.
+        send(mut s, .ToggleMode)
+        send(mut s, .Edit(.Insert("mine ")))
+        put(root, "Home.md", "theirs\n")?
+        send(mut s, .Refresh)
+        assert s.tabs[0].buf.text.contains("mine ")
+    }
+}
+
+test "the graph shows every note, and picking a point opens it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .ToggleGraph)
+        let turns: u64 = 0
+        while s.animate() && turns < 2000 { turns += 1 }
+        assert turns > 10 && turns < 2000
+        let id = s.ix.find_path("work/Plan.md") ?? 99
+        let (w, h) = s.graph_size()
+        let at: (f32, f32) = if s.graph is .Some(g) {
+            assert g.len() == 5
+            g.screen(id.to_u64(), w, h)
+        } else { (0.0, 0.0) }
+        send(mut s, .GraphPress { x: at.0, y: at.1 })
+        send(mut s, .GraphRelease { x: at.0, y: at.1 })
+        assert s.graph is .None
+        assert on(s) == "work/Plan.md"
+        send(mut s, .ToggleGraph)
+        send(mut s, .Escape)
+        assert s.graph is .None
+    }
+}
+
 test "opening a vault shows its home note, and links, back and forward move through notes" {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?

@@ -51,7 +51,7 @@ pub enum Op {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Choice { Save, Discard, Cancel, Overwrite, Reload }
+pub enum Choice { Save, Discard, Cancel, Overwrite, Reload, Delete }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -93,10 +93,18 @@ pub enum Msg {
     FindNext { back: bool }
     NewNote
     Rename
+    Delete
+    /// Read the folder again, quietly.
+    Refresh
     Name { text: str }
     NameOk
     Answer { choice: Choice }
     Edit { op: Op }
+    ToggleGraph
+    GraphPress { x: f32, y: f32 }
+    GraphMove { x: f32, y: f32 }
+    GraphRelease { x: f32, y: f32 }
+    GraphWheel { x: f32, y: f32, by: f32 }
 }
 
 @derive(Eq, Show)
@@ -108,6 +116,10 @@ pub enum Job {
     Create { path: str, text: str }
     Rename { from: str, to: str }
     Reload { path: str }
+    Picture { path: str }
+    /// Read the folder again and only change what is on screen if something changed there.
+    Refresh
+    Trash { path: str }
     Url { url: str }
     Copy { text: str }
     Paste
@@ -121,12 +133,21 @@ pub enum Dialog {
     Unsaved { path: Option<str> }
     /// `path` changed on disk since it was opened.
     Conflict { path: str }
+    /// Asking before `path` goes to the trash.
+    Delete { path: str }
     Name { from: Option<str>, text: str, error: str }
 }
 
 /// What a derived view was built from, so it is only rebuilt when that changes.
 @derive(Copy, Eq)
-priv struct Stamp { rev: u64 = 0, with: u64 = 0, w: f32 = 0.0, read: bool = false }
+priv struct Stamp { rev: u64 = 0, with: u64 = 0, w: f32 = 0.0, read: bool = false, pics: u64 = 0 }
+
+/// A picture asked for by a note. `slot` stays 0 until it is uploaded, or for good when it
+/// cannot be read.
+pub struct Picture { pub path: str, pub slot: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+/// The window holds 256 images; past this many the cache starts over.
+priv const PICTURES_KEPT: u64 = 200
 
 priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
 
@@ -207,6 +228,15 @@ pub struct State {
     pub grab: bool = false
     /// The window may close.
     pub done: bool = false
+    /// The graph takes the place of the note while it is open.
+    pub graph: Option<vault.graph.Graph> = .None
+    /// Picture files of the vault.
+    pub files: Vec<str> = []
+    pub pictures: Vec<Picture> = []
+    /// Grows whenever a picture is ready or thrown away.
+    pub pic_rev: u64 = 0
+    /// Window images nothing points at any more.
+    pub dropped: Vec<u64> = []
     priv tree_key: Listed = Listed {}
     priv folds: u64 = 0
     priv backs_key: Listed = Listed {}
@@ -222,7 +252,7 @@ pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, p
 
 pub fn State.panes(s: State) -> Panes {
     let side = if s.side_open { SIDE_W } else { 0.0 }
-    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() { INFO_W } else { 0.0 }
+    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None { INFO_W } else { 0.0 }
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
     let find = if s.find is .Some(_) { FIND_H } else { 0.0 }
@@ -231,6 +261,59 @@ pub fn State.panes(s: State) -> Panes {
         .Read => Panes { side, info, body, edit: 0.0, read: body, h }
         .Write => Panes { side, info, body, edit: body, read: 0.0, h }
         .Split => Panes { side, info, body, edit: (body / 2.0).floor(), read: body - (body / 2.0).floor(), h }
+    }
+}
+
+/// Width and height of the pane the graph fills.
+pub fn State.graph_size(s: State) -> (f32, f32) {
+    (std.num.max(s.w - (if s.side_open { SIDE_W } else { 0.0 }), 160.0), std.num.max(s.h - TABS_H - STATUS_H, 60.0))
+}
+
+/// Moves the layout on by one step. Returns whether there is a new frame to draw.
+pub fn State.animate(mut s: State) -> bool {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    let moved = false
+    if move open is .Some(g) {
+        if !g.settled() { g.step(); g.frame(w, h); moved = true }
+        s.graph = .Some(move g)
+    }
+    moved
+}
+
+priv fn State.toggle_graph(mut s: State) {
+    if s.graph is .Some(_) { s.graph = .None; return }
+    if s.root.is_empty() || !(s.dialog is .None) { return }
+    s.palette = .None
+    let g = vault.graph.Graph.build(s.ix, s.ix_rev)
+    s.graph = .Some(move g)
+    let (w, h) = s.graph_size()
+    s.frame_graph(w, h)
+}
+
+priv fn State.frame_graph(mut s: State, w: f32, h: f32) {
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(g) { g.frame(w, h); s.graph = .Some(move g) }
+}
+
+/// One pointer event over the graph. A click on a point opens its note.
+priv fn State.touch_graph(mut s: State, m: Msg) {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(g) {
+        let picked = vault.graph.NONE
+        match m {
+            .GraphPress { x, y } => g.press(x, y)
+            .GraphMove { x, y } => g.move_to(x, y, w, h)
+            .GraphRelease { x, y } => picked = g.release(x, y, w, h)
+            .GraphWheel { x, y, by } => g.wheel(x, y, w, h, by)
+            _ => {}
+        }
+        s.graph = .Some(move g)
+        if picked != vault.graph.NONE && picked.to_u64() < s.ix.len() {
+            let path = s.ix.notes[picked.to_u64()].path.clone()
+            s.open(path, false, .None, true)
+        }
     }
 }
 
@@ -279,6 +362,7 @@ priv fn State.visit(mut s: State, path: str) {
 /// Shows `path`, reading it first unless a tab already has it.
 pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool) {
     s.palette = .None
+    s.graph = .None
     s.reveal_in_tree(path)
     if s.tab_of(path) is .Some(i) {
         s.active = i
@@ -335,6 +419,9 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.index_ms = (got.list_ns + got.read_ns + got.link_ns).to_f64() / 1.0e6
     s.ix = move got.index
     s.ix_rev += 1
+    s.files = move got.pictures
+    // Read pictures again: the files may have changed.
+    s.drop_pictures()
     s.say(if s.skipped > 0 { "${s.skipped} files could not be read" } else { "" }, true)
     if same { return }
     s.root = root.clone()
@@ -346,6 +433,7 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.filter = .None
     s.find = .None
     s.dialog = .None
+    s.graph = .None
     s.tree_y = 0.0
     if s.ix.len() == 0 { return }
     let first: u64 = 0
@@ -356,6 +444,64 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     }
     let path = s.ix.notes[first].path.clone()
     s.open(path, false, .None, true)
+}
+
+pub fn State.drop_pictures(mut s: State) {
+    for p in s.pictures { if p.slot != 0 { s.dropped.push(p.slot) } }
+    s.pictures.clear()
+    s.pic_rev += 1
+}
+
+/// The uploaded picture a note in `folder` means by `name`.
+priv fn State.shot(s: State, folder: str, name: str) -> Option<vault.page.Shot> {
+    let path = vault.path.find_picture(s.files, folder, name)?
+    for p in s.pictures { if p.path == path && p.slot != 0 { return .Some(vault.page.Shot { slot: p.slot, w: p.w, h: p.h }) } }
+    .None
+}
+
+/// Queues the pictures of the note on screen that have not been read yet.
+priv fn State.want_pictures(mut s: State, tab: u64) {
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let names = s.tabs[tab].page.wanted.clone()
+    for name in names {
+        if vault.path.find_picture(s.files, folder, name) is .Some(path) {
+            let asked = false
+            for p in s.pictures { if p.path == path { asked = true } }
+            if asked { continue }
+            if s.pictures.len() >= PICTURES_KEPT { s.drop_pictures() }
+            s.pictures.push(Picture { path: path.clone() })
+            s.jobs.push(.Picture { path: move path })
+        }
+    }
+}
+
+/// A picture was uploaded.
+pub fn State.picture_ready(mut s: State, path: str, slot: u64, w: f32, h: f32) {
+    for i in 0..s.pictures.len() {
+        if s.pictures[i].path == path {
+            s.pictures[i].slot = slot
+            s.pictures[i].w = w
+            s.pictures[i].h = h
+            s.pic_rev += 1
+            return
+        }
+    }
+    // Dropped while it was being read.
+    s.dropped.push(slot)
+}
+
+/// The note at `path` is gone from the vault.
+pub fn State.forget(mut s: State, path: str) {
+    if s.tab_of(path) is .Some(i) { s.close_tab(i) }
+    let k: u64 = 0
+    while k < s.past.len() {
+        if s.past[k] == path {
+            let _ = s.past.remove(k) catch { NotFound {} => break }
+            if s.past_at > 0 && s.past_at >= k { s.past_at -= 1 }
+        } else { k += 1 }
+    }
+    s.ix.drop(path)
+    s.ix_rev += 1
 }
 
 pub fn State.close_tab(mut s: State, at: u64) {
@@ -595,6 +741,7 @@ priv fn State.leave_overlay(mut s: State) -> bool {
     if !(s.dialog is .None) { s.dialog = .None; return true }
     if s.palette is .Some(_) { s.palette = .None; return true }
     if s.find is .Some(_) { s.find = .None; return true }
+    if s.graph is .Some(_) { s.graph = .None; return true }
     false
 }
 
@@ -634,6 +781,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Open { path, fresh, line } => s.open(path, fresh, line, true)
         .Link { at, fresh } => s.follow(at, fresh)
         .Tab(at) => if at < s.tabs.len() {
+            s.graph = .None
             s.active = at
             let path = s.tabs[at].path.clone()
             s.reveal_in_tree(path)
@@ -726,6 +874,11 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dialog = .Name { text: path[0..path.len() - 3].clone(), from: .Some(path.clone()), error: "" }
             cmds.focus(name_id())
         }
+        .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
+        .Delete => if !s.tabs.is_empty() && s.dialog is .None {
+            s.palette = .None
+            s.dialog = .Delete(s.active_path())
+        }
         .Name(text) => {
             let from: Option<str> = match s.dialog { .Name { from, text: _, error: _ } => from.clone(), _ => return }
             s.dialog = .Name { from: move from, text, error: "" }
@@ -733,7 +886,32 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NameOk => s.name_ok()
         .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
         .Edit(op) => s.edit(op)
+        .ToggleGraph => s.toggle_graph()
+        .GraphPress { x, y } => s.touch_graph(.GraphPress { x, y })
+        .GraphMove { x, y } => s.touch_graph(.GraphMove { x, y })
+        .GraphRelease { x, y } => s.touch_graph(.GraphRelease { x, y })
+        .GraphWheel { x, y, by } => s.touch_graph(.GraphWheel { x, y, by })
     }
+}
+
+/// Follows the index while the graph is open: notes may have come, gone or changed their links.
+priv fn State.sync_graph(mut s: State) -> bool {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(old) {
+        let before = old.tick
+        if old.rev == s.ix_rev {
+            old.frame(w, h)
+            s.graph = .Some(move old)
+            return false
+        }
+        let g = vault.graph.Graph.build(s.ix, s.ix_rev)
+        g.tick = before + 1
+        g.frame(w, h)
+        s.graph = .Some(move g)
+        return true
+    }
+    false
 }
 
 priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
@@ -811,6 +989,7 @@ priv fn State.answer(mut s: State, choice: Choice) {
             if choice == .Overwrite { s.jobs.push(.Save { path: path.clone(), force: true }) }
             else if choice == .Reload { s.jobs.push(.Reload(path.clone())) }
         }
+        .Delete(path) => if choice == .Delete { s.jobs.push(.Trash(path.clone())) }
         _ => {}
     }
 }
@@ -819,7 +998,8 @@ priv fn State.refind(mut s: State) {
     if s.tabs.is_empty() { return }
     let i = s.active
     let read = s.tabs[i].mode == .Read
-    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read }
+    let pics = if read { s.tabs[i].page_key.pics } else { 0 }
+    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read, pics }
     if s.find is .Some(f) && f.key == key { return }
     let open = std.mem.replace(mut s.find, .None)
     if move open is .Some(f) {
@@ -914,6 +1094,7 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     s.scroll(.Tree, 0.0)
     s.scroll(.Backs, 0.0)
     let changed = ix != s.tree_key.ix || folds != s.tree_key.folds || tag != s.tree_key.name || path != s.backs_key.name || tree_y != s.tree_y || backs_y != s.backs_y
+    if s.sync_graph() { changed = true }
     if s.tabs.is_empty() { return changed }
     let i = s.active
     let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
@@ -923,13 +1104,15 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     if p.edit > 0.0 { s.tabs[i].rewrap(cols) }
     if p.read > 0.0 {
         let (_x, w) = column(p.read)
-        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: s.ix_rev, w }
+        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: s.ix_rev, w, pics: s.pic_rev }
         if s.tabs[i].page_key != key {
             let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
-            let page = vault.page.build(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) })
+            let folder = vault.path.folder(s.tabs[i].path)
+            let page = vault.page.build_with(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
             s.tabs[i].words = count_words(page.text)
             s.tabs[i].page = move page
             s.tabs[i].page_key = key
+            s.want_pictures(i)
             moved = true
         }
     }
