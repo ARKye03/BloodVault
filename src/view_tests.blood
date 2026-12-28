@@ -202,6 +202,51 @@ test "the keyboard alone finds, opens, edits and saves" {
     }
 }
 
+test "the wheel scrolls the file list and the backlinks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for i in 0..60 { put(tmp.path(), "Note $i.md", "See [[Home]].\n")? }
+        let d = open(tmp.path())?
+        let spots: [(f32, f32); 2] = [(100.0, 400.0), (1100.0, 300.0)]
+        for (x, y) in spots {
+            d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+            settle(mut d)
+            d.w.input_with(mut d.s, .Wheel { x, y, dy: 120.0 }, paint, on)
+            settle(mut d)
+        }
+        assert d.s.tree_y > 0.0
+        assert d.s.backs_y > 0.0
+    }
+}
+
+test "the wheel works over links and search results" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), "Links.md", "[[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]] [[Home]]\n\n".repeat(60))?
+        let d = open(tmp.path())?
+        click(mut d, 100.0, 199.0)
+        assert d.s.active_path() == "Links.md"
+        let x: f32 = 310.0
+        let y: f32 = 80.0 + vault.app.PAD_TOP + 10.0
+        d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Wheel { x, y, dy: 120.0 }, paint, on)
+        settle(mut d)
+        assert d.s.tabs[d.s.active].read_y > 0.0
+        press(mut d, .Char('k'), CTRL)
+        write(mut d, "home")
+        assert d.s.sel == 0
+        let row: f32 = 200.0
+        d.w.input_with(mut d.s, .Move { x: 640.0, y: row }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Wheel { x: 640.0, y: row, dy: 120.0 }, paint, on)
+        settle(mut d)
+        assert d.s.sel == 1
+    }
+}
+
 test "the wheel scrolls the pane under the pointer" {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?

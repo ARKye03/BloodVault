@@ -274,15 +274,16 @@ priv fn tree_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64) {
                 let name = fit(mut v, vault.path.stem(path), w - x - 12.0, 13.0, if on { 1 } else { 0 })
                 put(mut v, name, x, 14.0, w - x - 12.0, 13.0, if on { 1 } else { 0 }, if on { TEXT } else { SOFT })
             }
-            opens(mut v, path, .None)
+            opens(mut v, path, .None, .Tree)
         }
     }
 }
 
 /// Click opens `path`; Ctrl+click and the middle button open it in a new tab.
-priv fn opens(mut v: ui.View<vault.app.Msg>, path: str, line: Option<u32>) {
+priv fn opens(mut v: ui.View<vault.app.Msg>, path: str, line: Option<u32>, area: vault.app.Area) {
     v.on_click(.Open { path: path.clone(), fresh: false, line })
     v.on_input { move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area, by: dy })
         .Down { button: .Middle, clicks: _ } => .Send(.Open { path: path.clone(), fresh: true, line })
         .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Open { path: path.clone(), fresh: true, line }) } else { .Pass }
         _ => .Pass
@@ -484,6 +485,7 @@ priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: 
         v.rect("hit", box_of(w, h, style))
         v.on_click(.Link { at: link, fresh: false })
         v.on_input { move e => match e.kind {
+            .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Read, by: dy })
             .Down { button: .Middle, clicks: _ } => .Send(.Link { at: link, fresh: true })
             .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Link { at: link, fresh: true }) } else { .Pass }
             _ => .Pass
@@ -759,7 +761,7 @@ priv fn info(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                         put(mut v, name, 16.0, 16.0, w - 44.0, 13.0, 1, TEXT)
                         two_lines(mut v, s.backs[i].text, 16.0, 35.0, w - 44.0)
                     }
-                    opens(mut v, s.backs[i].path, .Some(s.backs[i].line))
+                    opens(mut v, s.backs[i].path, .Some(s.backs[i].line), .Backs)
                 }
             }
             track(mut v, "bar", .Backs, s.backs_y, n.to_f32() * vault.app.BACK_H + 12.0, view_h)
@@ -912,9 +914,12 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.on_click(.Escape)
 }
 
+/// The wheel moves the selection in the list of results.
+priv fn step(dy: f32) -> ui.Reply<vault.app.Msg> { if dy > 0.0 { .Send(.Step(1)) } else if dy < 0.0 { .Send(.Step(-1)) } else { .Take } }
+
 priv fn wheel_steps(mut v: ui.View<vault.app.Msg>) {
     v.on_input { move e => match e.kind {
-        .Wheel { dx: _, dy, precise: _ } => if dy > 0.0 { .Send(.Step(1)) } else if dy < 0.0 { .Send(.Step(-1)) } else { .Take }
+        .Wheel { dx: _, dy, precise: _ } => step(dy)
         _ => .Pass
     } }
 }
@@ -944,6 +949,7 @@ priv fn hit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f3
     }
     v.on_click(.Pick { at: i, fresh: false })
     v.on_input { move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => step(dy)
         .Down { button: .Middle, clicks: _ } => .Send(.Pick { at: i, fresh: true })
         .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Pick { at: i, fresh: true }) } else { .Pass }
         _ => .Pass
