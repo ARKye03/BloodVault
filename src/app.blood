@@ -888,8 +888,17 @@ priv fn State.rebuild_backs(mut s: State) {
     if s.ix.find_path(path) is .Some(id) {
         for b in s.ix.backlinks(id) {
             let i = b.note.to_u64()
-            let text = vault.index.line_at(s.ix.notes[i].text, b.line)
-            s.backs.push(Back { path: s.ix.notes[i].path.clone(), name: s.ix.notes[i].name.clone(), line: b.line, text: move text })
+            // Two links on one line are one row.
+            let n = s.backs.len()
+            if n > 0 && s.backs[n - 1].line == b.line && s.backs[n - 1].path == s.ix.notes[i].path { continue }
+            let line = vault.index.line_at(s.ix.notes[i].text, b.line)
+            let at: u64 = 0
+            for k in 0..s.ix.notes[i].links.len() {
+                if s.ix.notes[i].links[k].line != b.line || s.ix.notes[i].to[k] != id { continue }
+                at = line.find(s.ix.notes[i].links[k].target) ?? 0
+                break
+            }
+            s.backs.push(Back { path: s.ix.notes[i].path.clone(), name: s.ix.notes[i].name.clone(), line: b.line, text: vault.search.from_near(line, at) })
         }
     }
     s.backs_key = Listed { ix: s.ix_rev, name: move path }

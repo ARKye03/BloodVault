@@ -52,7 +52,7 @@ test "opening a vault shows its home note, and links, back and forward move thro
         send(mut s, .Link { at: 0, fresh: false })
         assert on(s) == "work/Plan.md"
         assert s.tabs.len() == 1
-        assert s.backs.len() == 3
+        assert s.backs.len() == 2
         send(mut s, .Back)
         assert on(s) == "Home.md"
         send(mut s, .Forward)
@@ -187,7 +187,7 @@ test "renaming moves the file and rewrites the links to it" {
         assert !std.sys.Fs.exists("$root/work/Plan.md")?
         assert get(root, "Home.md")?.contains("[[Old plan]]")
         assert get(root, "Zeta.md")? == "Links to [[Old plan]] twice: [[done/Old plan]].\n"
-        assert s.backs.len() == 3
+        assert s.backs.len() == 2
         // A name that is taken changes nothing.
         send(mut s, .Rename)
         send(mut s, .Name("Zeta"))
