@@ -1465,20 +1465,25 @@ priv fn State.rebuild_tree(mut s: State) {
 
 /// Rows of folder `dir`: its folders first, then its notes, both sorted by name.
 priv fn grow(s: State, dir: str, depth: u64, mut out: Vec<Node>) {
-    for f in s.ix.folders {
-        if vault.path.folder(f) != dir { continue }
+    let inner: Vec<str> = []
+    for f in s.ix.folders { if vault.path.folder(f) == dir { inner.push(f.clone()) } }
+    inner.sort_by { a, b => vault.path.natural(a, b) }
+    for f in inner {
         let open = s.opened.contains(f)
         out.push(.Folder { path: f.clone(), depth, open })
         if open { grow(s, f, depth + 1, mut out) }
     }
     let prefix = if dir.is_empty() { "" } else { "$dir/" }
     let k = prefix.len()
+    let names: Vec<str> = []
     for i in 0..s.ix.notes.len() {
         let path: str = s.ix.notes[i].path.clone()
         if path.len() <= k || !path.starts_with(prefix) { continue }
         if std.bytes.find_byte(path, k, path.len(), '/') < path.len() { continue }
-        out.push(.Note { path: move path, depth })
+        names.push(move path)
     }
+    names.sort_by { a, b => vault.path.natural(vault.path.stem(a), vault.path.stem(b)) }
+    for path in move names { out.push(.Note { path, depth }) }
 }
 
 priv fn State.rebuild_backs(mut s: State) {

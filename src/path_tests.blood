@@ -65,3 +65,9 @@ test "pictures are found beside the note first and never outside the vault" {
     assert vault.path.find_picture(files, "Astro", "../assets/sky.png") == .None
     assert vault.path.find_picture(files, "", "C:/secret.png") == .None
 }
+
+test "names sort as a person reads them" {
+    let names: Vec<str> = ["Day 10", "day 2", "Zeta", "alpha", "Day 2b", "Day 02", "v1.10", "v1.9"]
+    names.sort_by { a, b => vault.path.natural(a, b) }
+    assert names == ["alpha", "Day 02", "day 2", "Day 2b", "Day 10", "v1.9", "v1.10", "Zeta"]
+}

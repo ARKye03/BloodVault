@@ -116,6 +116,46 @@ pub fn file_name(rel: str) -> str {
     rel[at + 1..rel.len()].clone()
 }
 
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Where the run of digits at `i` ends, and where its leading zeros end.
+priv fn number(s: str, i: u64) -> (u64, u64) {
+    let z = i
+    while z < s.len() && s.byte(z) == '0' { z += 1 }
+    let end = z
+    while end < s.len() && is_digit(s.byte(end)) { end += 1 }
+    (z, end)
+}
+
+/// Orders names as a person does: capitals aside, and numbers by their value, so `Day 2` comes
+/// before `Day 10`.
+pub fn natural(a: str, b: str) -> std.Ordering {
+    let x = vault.scan.fold(a)
+    let y = vault.scan.fold(b)
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < x.len() && k < y.len() {
+        let c = x.byte(i)
+        let d = y.byte(k)
+        if is_digit(c) && is_digit(d) {
+            let (from, to) = number(x, i)
+            let (start, end) = number(y, k)
+            let n = to - from
+            if n != end - start { return n.cmp(end - start) }
+            for j in 0..n { if x.byte(from + j) != y.byte(start + j) { return x.byte(from + j).cmp(y.byte(start + j)) } }
+            i = to
+            k = end
+            continue
+        }
+        if c != d { return c.cmp(d) }
+        i += 1
+        k += 1
+    }
+    let left = (x.len() - i).cmp(y.len() - k)
+    // Equal by this measure still needs one fixed order.
+    if left == .Equal { a.cmp(b) } else { left }
+}
+
 /// The folder holding `rel`, empty at the vault root.
 pub fn folder(rel: str) -> str {
     let at = std.text.rfind(rel, "/") catch { NotFound {} => return "" }
