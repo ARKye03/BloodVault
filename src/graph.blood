@@ -78,6 +78,10 @@ pub fn Graph.step(mut g: Graph) {
     let k = SPACING
     let (left, top, right, bottom) = g.bounds()
     let cell = std.num.max(k * 2.0, std.num.max(right - left, bottom - top) / 200.0)
+    // The grid moves a little each step, or its cell borders would print themselves on the layout.
+    let slide = (g.tick % 8).to_f32() / 8.0 * cell
+    left -= slide
+    top -= slide
     let cols = ((right - left) / cell).to_u64() + 1
     let rows = ((bottom - top) / cell).to_u64() + 1
     let head: Vec<u32> = []
@@ -194,10 +198,12 @@ pub fn Graph.screen(g: Graph, i: u64, w: f32, h: f32) -> (f32, f32) {
     ((g.x[i] - g.cx) * g.zoom + w / 2.0, (g.y[i] - g.cy) * g.zoom + h / 2.0)
 }
 
-/// Screen radius of point `i`: notes with more links are bigger.
+/// Screen radius of point `i`: notes with more links are bigger. A crowded vault seen from far
+/// away gets smaller points, so they do not run together.
 pub fn Graph.radius(g: Graph, i: u64) -> f32 {
     let base = std.num.min(3.2 + std.f32.sqrt(g.degree[i].to_f32()) * 1.5, 18.0)
-    std.num.max(base * std.f32.sqrt(g.zoom), 1.4)
+    let crowd = std.f32.sqrt(800.0 / std.num.max(g.x.len().to_f32(), 800.0))
+    std.num.max(base * std.f32.sqrt(g.zoom) * std.num.min(crowd + g.zoom * 0.5, 1.0), 1.2)
 }
 
 /// The point under `(x, y)` in the pane, or `NONE`.

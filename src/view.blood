@@ -392,6 +392,8 @@ priv fn graph_pane(s: vault.app.State, g: vault.graph.Graph, mut v: ui.View<vaul
         }
         v.tris(tris.view_of())
         v.tris(lit.view_of())
+        put(mut v, "${grouped(n)} notes, ${grouped(g.edges.len())} links", 16.0, 18.0, 260.0, 12.5, 1, SOFT)
+        put(mut v, "Drag to move, wheel to zoom, click to open", 16.0, h - 16.0, 320.0, 12.0, 0, MUTED)
         let plain = rgb(0x9da3ad)
         let drawn: u64 = 0
         let spare: Vec<(f32, f32, f32)> = []
@@ -428,8 +430,6 @@ priv fn graph_pane(s: vault.app.State, g: vault.graph.Graph, mut v: ui.View<vaul
             put(mut v, name, x + g.radius(i) + 4.0, y, 180.0, 11.5, 0, ink)
             named += 1
         }
-        put(mut v, "${grouped(n)} notes, ${grouped(g.edges.len())} links", 16.0, 18.0, 260.0, 12.5, 1, SOFT)
-        put(mut v, "Drag to move, wheel to zoom, click to open", 16.0, h - 16.0, 320.0, 12.0, 0, MUTED)
     }
     v.on_input { move e => match e.kind {
         .Down { button: .Left, clicks: _ } => .Send(.GraphPress { x: e.x, y: e.y })
