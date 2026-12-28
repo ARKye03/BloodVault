@@ -1,0 +1,151 @@
+namespace vault.edit
+
+/// `text` with `|` at the caret, and `<` at the other end of a selection.
+priv fn shown(b: Buffer) -> str {
+    let (a, z) = b.selection()
+    if a == z { return "${b.text[0..a]}|${b.text[a..b.text.len()]}" }
+    let l: str = if b.caret < b.anchor { "|" } else { "<" }
+    let r: str = if b.caret < b.anchor { "<" } else { "|" }
+    "${b.text[0..a]}$l${b.text[a..z]}$r${b.text[z..b.text.len()]}"
+}
+
+priv fn at(text: str, caret: u64) -> Buffer {
+    let b = Buffer.new(text.clone())
+    b.place(caret, false)
+    b
+}
+
+test "typing merges into one undo step per word" {
+    let b = Buffer.new("")
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { b.insert(c) }
+    assert shown(b) == "one two|"
+    assert b.undo_step() && shown(b) == "one|"
+    assert b.undo_step() && shown(b) == "|"
+    assert !b.undo_step()
+    assert b.redo_step() && b.redo_step() && shown(b) == "one two|"
+    assert !b.redo_step()
+}
+
+test "editing after undo drops the redo branch" {
+    let b = at("abc", 3)
+    b.backspace(false)
+    assert b.undo_step()
+    b.insert("X")
+    assert !b.redo_step() && b.text == "abcX"
+}
+
+test "characters move and delete whole" {
+    let b = at("añ日🌿", 0)
+    let rows = wrap(b.text, 40)
+    b.move_caret(.Right, false, rows)
+    b.move_caret(.Right, false, rows)
+    assert shown(b) == "añ|日🌿"
+    b.delete(false)
+    assert shown(b) == "añ|🌿"
+    b.backspace(false)
+    assert shown(b) == "a|🌿"
+}
+
+test "word motion and deletion" {
+    let b = at("one two-three\nnext", 0)
+    let rows = wrap(b.text, 40)
+    b.move_caret(.WordRight, false, rows)
+    assert shown(b) == "one |two-three\nnext"
+    b.move_caret(.End, false, rows)
+    b.backspace(true)
+    assert shown(b) == "one two-three\n|"
+    b.move_caret(.WordLeft, false, rows)
+    b.backspace(true)
+    assert shown(b) == "one two-|\n"
+}
+
+test "wrap keeps every byte and breaks after spaces" {
+    let text = "alpha beta gamma delta\n\nshort\nunbreakablelongwordhere"
+    let rows = wrap(text, 12)
+    let got = ""
+    for r in rows { got.push("${text[r.start..r.end]}/") }
+    assert got == "alpha beta /gamma delta//short/unbreakablel/ongwordhere/"
+    assert rows[2].line == 1 && rows[4].line == 3
+    assert row_of(rows, 11) == 1 && row_of(rows, 10) == 0 && row_of(rows, text.len()) == rows.len() - 1
+}
+
+test "up and down keep the column across short rows" {
+    let b = at("long line here\nab\nanother long one", 10)
+    let rows = wrap(b.text, 40)
+    b.move_caret(.Down, false, rows)
+    assert shown(b) == "long line here\nab|\nanother long one"
+    b.move_caret(.Down, false, rows)
+    assert shown(b) == "long line here\nab\nanother lo|ng one"
+    b.move_caret(.Up, true, rows)
+    b.move_caret(.Up, true, rows)
+    assert shown(b) == "long line |here\nab\nanother lo<ng one"
+}
+
+test "enter continues and ends lists" {
+    let b = at("- [x] done", 10)
+    b.newline()
+    assert shown(b) == "- [x] done\n- [ ] |"
+    b.newline()
+    assert shown(b) == "- [x] done\n|"
+    let n = at("  9. nine", 9)
+    n.newline()
+    assert shown(n) == "  9. nine\n  10. |"
+    let plain = at("text", 2)
+    plain.newline()
+    assert shown(plain) == "te\n|xt"
+}
+
+test "indent moves every selected line and comes back" {
+    let b = Buffer.new("- a\n- b\nc")
+    b.place(1, false)
+    b.place(6, true)
+    b.indent(false)
+    assert b.text == "  - a\n  - b\nc"
+    b.indent(true)
+    assert shown(b) == "-< a\n- |b\nc"
+    let solo = at("- a", 3)
+    solo.indent(false)
+    assert shown(solo) == "  - a|"
+}
+
+test "marks wrap and unwrap" {
+    let b = Buffer.new("make bold now")
+    b.place(5, false)
+    b.place(9, true)
+    b.toggle_mark("**")
+    assert shown(b) == "make **<bold|** now"
+    b.toggle_mark("**")
+    assert shown(b) == "make <bold| now"
+}
+
+test "word and line selection" {
+    let b = Buffer.new("one two\nthree")
+    b.select_word(5)
+    assert shown(b) == "one <two|\nthree"
+    b.select_line(5)
+    assert shown(b) == "<one two\n|three"
+}
+
+test "random edits undo to the original text" {
+    let g: u64 = 88172645463325252
+    let start = "# Título\n\n- uno\n- dos\n\ntexto 日本 final"
+    let b = Buffer.new(start.clone())
+    for _i in 0..300 {
+        g = g ^ (g << 13)
+        g = g ^ (g >> 7)
+        g = g ^ (g << 17)
+        b.place((g >> 8) % (b.text.len() + 1), g % 3 == 0)
+        match (g >> 3) % 7 {
+            0 => b.insert("ñ")
+            1 => b.newline()
+            2 => b.backspace(g % 2 == 0)
+            3 => b.delete(g % 2 == 0)
+            4 => b.indent(g % 2 == 0)
+            5 => b.toggle_mark("*")
+            _ => b.insert("word ")
+        }
+        assert b.caret <= b.text.len() && b.text.is_char_boundary(b.caret)
+    }
+    while b.undo_step() {}
+    assert b.text == start
+}
