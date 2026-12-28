@@ -105,6 +105,7 @@ pub fn run(ix: vault.index.Index, raw: str) -> Results {
             ok = false
             break
         }
+        if ok && q.terms.len() > 1 && in_text && ix.notes[i].text_fold.contains(whole) { score += 50 }
         if ok { found.push(Hit { note: i.to_u32(), line: 0, in_text, score }) }
     }
     out.total = found.len()
@@ -113,9 +114,12 @@ pub fn run(ix: vault.index.Index, raw: str) -> Results {
         let by = b.score.cmp(a.score)
         if by is .Equal { a.note.cmp(b.note) } else { by }
     }
+    // The line shown has the words together when some line does.
+    let wanted: Vec<str> = if q.terms.len() > 1 { [whole.clone()] } else { [] }
+    for t in q.terms { wanted.push(t.clone()) }
     for k in 0..std.num.min(found.len(), LIMIT) {
         let h = found[k]
-        for t in q.terms {
+        for t in wanted {
             let fold = ix.notes[h.note.to_u64()].text_fold
             let at = fold.find(t) catch { NotFound {} => continue }
             h.line = std.bytes.count_byte(fold[0..at], '\n').to_u32()
@@ -126,6 +130,15 @@ pub fn run(ix: vault.index.Index, raw: str) -> Results {
     }
     out.terms = move q.terms
     out
+}
+
+/// `line` cut to start a little before byte `at`, at a word when there is one.
+pub fn from_near(line: str, at: u64) -> str {
+    if at <= 48 { return line.clone() }
+    let near = std.text.floor_char_boundary(line, at - 32)
+    let gap = std.bytes.find_byte(line, near, at, ' ')
+    let start = if gap < at { gap + 1 } else { near }
+    "\u{2026}${line[start..line.len()]}"
 }
 
 /// Notes carrying `tag` or a tag nested below it, in path order.

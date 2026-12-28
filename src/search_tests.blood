@@ -87,3 +87,23 @@ test "find_all returns every match of a term in one note, ignoring ASCII case" {
     assert vault.search.find_all("text", "").is_empty()
     assert vault.search.find_all("", "x").is_empty()
 }
+
+test "the line shown has the words together when some line does" {
+    let ix = vault.index.build([
+        vault.index.Note.new("a.md", "a south wall and a bed\nthe south bed is dry"),
+        vault.index.Note.new("b.md", "bed, south"),
+    ], [])
+    let got = run(ix, "south bed")
+    assert got.total == 2
+    assert got.hits[0].note == 0 && got.hits[0].line == 1
+    assert got.hits[1].note == 1 && got.hits[1].line == 0
+}
+
+test "from_near keeps the match on screen and never cuts a character" {
+    assert from_near("short line", 6) == "short line"
+    let long = "ñññ ".repeat(20)
+    let line = "${long}match here"
+    let got = from_near(line, line.find("match") ?? 0)
+    assert got.starts_with("\u{2026}") && got.contains("match here") && got.len() < 60
+    assert from_near("ñ".repeat(60), 100).starts_with("\u{2026}ñ")
+}
