@@ -107,3 +107,13 @@ test "from_near keeps the match on screen and never cuts a character" {
     assert got.starts_with("\u{2026}") && got.contains("match here") && got.len() < 60
     assert from_near("ñ".repeat(60), 100).starts_with("\u{2026}ñ")
 }
+
+test "a result shows a line that adds to its name" {
+    let ix = vault.index.build([
+        vault.index.Note.new("Bread.md", "# Bread\n\nintro\nfeed the bread on the weekend"),
+        vault.index.Note.new("Bread two.md", "# Bread two\nnothing else"),
+    ], [])
+    let got = run(ix, "bread")
+    assert got.hits[0].line == 3 && got.hits[1].line == 0
+    assert run(ix, "bread weekend").hits[0].line == 3
+}

@@ -119,17 +119,39 @@ pub fn run(ix: vault.index.Index, raw: str) -> Results {
     for t in q.terms { wanted.push(t.clone()) }
     for k in 0..std.num.min(found.len(), LIMIT) {
         let h = found[k]
-        for t in wanted {
-            let fold = ix.notes[h.note.to_u64()].text_fold
-            let at = fold.find(t) catch { NotFound {} => continue }
-            h.line = std.bytes.count_byte(fold[0..at], '\n').to_u32()
-            h.in_text = true
-            break
+        let n = h.note.to_u64()
+        // Words the name already shows say less than the rest, so they go last.
+        for pass in 0..2u64 {
+            for t in wanted {
+                if ix.notes[n].name_fold.contains(t) != (pass == 1) { continue }
+                if first_line(ix.notes[n], t) is .Some(line) { h.line = line; h.in_text = true; break }
+            }
+            if h.in_text && h.line > 0 { break }
         }
         out.hits.push(h)
     }
     out.terms = move q.terms
     out
+}
+
+/// The first line with `term` that is not just the name as a heading, or that heading.
+priv fn first_line(note: vault.index.Note, term: str) -> Option<u32> {
+    let n = note.text_fold.len()
+    let title = "# ${note.name_fold}"
+    let start: u64 = 0
+    let line: u32 = 0
+    let heading: Option<u32> = .None
+    while start < n {
+        let end = std.bytes.find_byte(note.text_fold, start, n, '\n')
+        let text: str = note.text_fold[start..end].clone()
+        if text.contains(term) {
+            if text.trim() != title { return .Some(line) }
+            heading = .Some(line)
+        }
+        start = end + 1
+        line += 1
+    }
+    heading
 }
 
 /// `line` cut to start a little before byte `at`, at a word when there is one.
