@@ -2,7 +2,7 @@
 namespace vault.icon
 
 @derive(Copy, Eq)
-pub enum Icon { Side, Info, Search, Plus, Close, Left, Right, Down, Pencil, Folder, Reload, Up }
+pub enum Icon { Side, Info, Search, Plus, Close, Left, Right, Down, Pencil, Folder, Reload, Up, Graph, Trash }
 
 priv fn stroke(mut c: ui.canvas.Ctx, points: [f32], ink: ui.Color) {
     let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: 3 }
@@ -41,6 +41,19 @@ pub fn paint(mut c: ui.canvas.Ctx, icon: Icon, ink: ui.Color) {
         .Right => stroke(mut c, [6.0, 3.5, 10.5, 8.0, 6.0, 12.5], ink)
         .Down => stroke(mut c, [3.5, 6.0, 8.0, 10.5, 12.5, 6.0], ink)
         .Up => stroke(mut c, [3.5, 10.0, 8.0, 5.5, 12.5, 10.0], ink)
+        .Graph => {
+            ring(mut c, 3.8, 4.2, 1.9, 0.0, 1.0, ink)
+            ring(mut c, 12.2, 5.6, 1.9, 0.0, 1.0, ink)
+            ring(mut c, 7.0, 12.0, 1.9, 0.0, 1.0, ink)
+            stroke(mut c, [5.7, 4.5, 10.3, 5.3], ink)
+            stroke(mut c, [4.5, 6.0, 6.4, 10.2], ink)
+            stroke(mut c, [11.0, 7.1, 8.2, 10.6], ink)
+        }
+        .Trash => {
+            stroke(mut c, [2.5, 4.5, 13.5, 4.5], ink)
+            stroke(mut c, [6.0, 4.5, 6.2, 2.5, 9.8, 2.5, 10.0, 4.5], ink)
+            stroke(mut c, [4.0, 4.5, 4.8, 13.5, 11.2, 13.5, 12.0, 4.5], ink)
+        }
         .Pencil => {
             stroke(mut c, [3.0, 13.0, 3.6, 10.2, 10.8, 3.0, 13.0, 5.2, 5.8, 12.4, 3.0, 13.0], ink)
             stroke(mut c, [9.0, 4.8, 11.2, 7.0], ink)

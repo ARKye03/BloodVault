@@ -134,6 +134,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('f'), ctrl, .Find)
     v.key(.Char('r'), ctrl, .Rescan)
     v.key(.Char('\\'), ctrl, .ToggleSide)
+    v.key(.Char('g'), ctrl, .ToggleGraph)
     v.key(.F(5), none, .Rescan)
     v.key(.F(2), none, .Rename)
     v.key(.F(3), none, .FindNext(false))
@@ -293,7 +294,9 @@ priv fn opens(mut v: ui.View<vault.app.Msg>, path: str, line: Option<u32>, area:
 priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         tabs(s, mut v)
-        if s.tabs.is_empty() {
+        if s.graph is .Some(g) {
+            graph_pane(s, g, mut v)
+        } else if s.tabs.is_empty() {
             let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(MUTED)) })
             v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
                 v.text("a", if s.ix.len() == 0 { "This folder has no Markdown notes yet" } else { "No note is open" }, text)
@@ -311,6 +314,132 @@ priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     }
 }
 
+/// One triangle of the graph.
+priv fn tri(mut out: Vec<ui.engine.TriInst>, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, ink: ui.Color) {
+    out.push(ui.engine.tri_inst(ax, ay, bx, by, cx, cy, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+}
+
+/// A line `half * 2` wide, as two triangles.
+priv fn segment(mut out: Vec<ui.engine.TriInst>, ax: f32, ay: f32, bx: f32, by: f32, half: f32, ink: ui.Color) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len <= 0.0 { return }
+    let nx = -dy / len * half
+    let ny = dx / len * half
+    tri(mut out, ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ink)
+    tri(mut out, ax + nx, ay + ny, bx - nx, by - ny, ax - nx, ay - ny, ink)
+}
+
+/// The window draws at most this many of each in a frame and drops the rest without a word
+/// (`MAX_TRIS`, `MAX_QUADS` and `MAX_STROKES` of the Windows host), less room for the interface.
+priv const TRIS_SHOWN: u64 = 4000
+priv const RECTS_SHOWN: u64 = 3400
+priv const DOTS_PER_CANVAS: u64 = 256
+priv const CANVASES: u64 = 12
+
+/// Draws the dots the rectangles had no room for, as strokes of no length with round ends.
+priv fn more_dots(mut v: ui.View<vault.app.Msg>, spare: Vec<(f32, f32, f32)>, ink: ui.Color, w: f32, h: f32) {
+    let n = std.num.min((spare.len() + DOTS_PER_CANVAS - 1) / DOTS_PER_CANVAS, CANVASES)
+    for k in 0..n {
+        let from = k * DOTS_PER_CANVAS
+        let to = std.num.min(from + DOTS_PER_CANVAS, spare.len())
+        v.canvas("dots$k", ui.Size { w, h }, { mut c, _t =>
+            for i in from..to {
+                let (x, y, r) = spare[i]
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.01, y), ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: 3 })
+            }
+        })
+    }
+}
+
+/// The graph of the vault: drag to move, wheel to zoom, click a point to open its note.
+priv fn graph_pane(s: vault.app.State, g: vault.graph.Graph, mut v: ui.View<vault.app.Msg>) {
+    let (w, h) = s.graph_size()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("graph", ui.Box { w: .Fill, h: fixed(h), style: clip }) { mut v =>
+        let n = std.num.min(g.len(), s.ix.len())
+        let active = if s.tabs.is_empty() { vault.graph.NONE } else { s.ix.find_path(s.tabs[s.active].path) ?? vault.graph.NONE }
+        let hover = g.hover
+        // What the pointer is on, and every note one link away from it.
+        let near: std.Set<u64> = std.Set.new()
+        let tris: Vec<ui.engine.TriInst> = []
+        let lit: Vec<ui.engine.TriInst> = []
+        let thin = std.num.max(std.num.min(0.5 * g.zoom, 1.1), 0.45)
+        let faint = tint(0xaab0bb, if g.edges.len() > 4000 { 0.13 } else { 0.24 })
+        let strong = tint(RED, 0.85)
+        // Two triangles a line while they fit, then one, then only every few lines.
+        let halves = g.edges.len() <= TRIS_SHOWN / 2 - 200
+        let skip = if halves { 1 } else { (g.edges.len() + TRIS_SHOWN - 401) / (TRIS_SHOWN - 400) }
+        for e in 0..g.edges.len() {
+            let (a, b) = g.edges[e]
+            let i = a.to_u64()
+            let j = b.to_u64()
+            if i >= n || j >= n { continue }
+            let hot = a == hover || b == hover
+            if !hot && e % skip != 0 { continue }
+            let (ax, ay) = g.screen(i, w, h)
+            let (bx, by) = g.screen(j, w, h)
+            if (ax < 0.0 && bx < 0.0) || (ax > w && bx > w) || (ay < 0.0 && by < 0.0) || (ay > h && by > h) { continue }
+            if hot {
+                let _ = near.insert(if a == hover { j } else { i })
+                if lit.len() < 300 { segment(mut lit, ax, ay, bx, by, thin + 0.4, strong) }
+            } else if halves {
+                segment(mut tris, ax, ay, bx, by, thin, faint)
+            } else {
+                tri(mut tris, ax - thin, ay, ax + thin, ay, bx, by, faint)
+            }
+        }
+        v.tris(tris.view_of())
+        v.tris(lit.view_of())
+        let plain = rgb(0x9da3ad)
+        let drawn: u64 = 0
+        let spare: Vec<(f32, f32, f32)> = []
+        let most = 0.0
+        for i in 0..n { most = std.num.max(most, g.degree[i].to_f32()) }
+        let hub = std.num.max(most / 3.0, 8.0)
+        for i in 0..n {
+            let (x, y) = g.screen(i, w, h)
+            let r = g.radius(i)
+            if x < -r || y < -r || x > w + r || y > h + r { continue }
+            let id = i.to_u32()
+            let special = id == active || id == hover || near.contains(i)
+            if !special && drawn >= RECTS_SHOWN { spare.push((x, y, r)); continue }
+            let ink = if id == active { rgb(RED) }
+                else if id == hover { rgb(0xffffff) }
+                else if near.contains(i) { rgb(LINK) }
+                else if g.degree[i] == 0 { rgb(0x555a63) }
+                else { plain }
+            if id == active { fill(mut v, x - r - 4.0, y - r - 4.0, r * 2.0 + 8.0, r * 2.0 + 8.0, tint(RED, 0.3), r + 4.0) }
+            fill(mut v, x - r, y - r, r * 2.0, r * 2.0, ink, r)
+            drawn += 1
+        }
+        more_dots(mut v, spare, plain, w, h)
+        // Names: the big hubs, what is under the pointer and around it, and all of them up close.
+        let named: u64 = 0
+        for i in 0..n {
+            let id = i.to_u32()
+            let wanted = id == hover || id == active || near.contains(i) || g.zoom >= 1.25 || n <= 80 || (n <= 1500 && g.degree[i].to_f32() >= hub)
+            if !wanted || named >= 70 { continue }
+            let (x, y) = g.screen(i, w, h)
+            if x < 0.0 || y < 0.0 || x > w - 20.0 || y > h - 8.0 { continue }
+            let name = s.ix.notes[i].name.clone()
+            let ink = if id == hover || id == active { TEXT } else { SOFT }
+            put(mut v, name, x + g.radius(i) + 4.0, y, 180.0, 11.5, 0, ink)
+            named += 1
+        }
+        put(mut v, "${grouped(n)} notes, ${grouped(g.edges.len())} links", 16.0, 18.0, 260.0, 12.5, 1, SOFT)
+        put(mut v, "Drag to move, wheel to zoom, click to open", 16.0, h - 16.0, 320.0, 12.0, 0, MUTED)
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks: _ } => .Send(.GraphPress { x: e.x, y: e.y })
+        .Move => .Send(.GraphMove { x: e.x, y: e.y })
+        .Up { button: _ } => .Send(.GraphRelease { x: e.x, y: e.y })
+        .Wheel { dx: _, dy, precise: _ } => .Send(.GraphWheel { x: e.x, y: e.y, by: dy })
+        _ => .Pass
+    } }
+}
+
 priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let bg = v.style(ui.Style { bg: .Some(rgb(BACK)) })
     let h = vault.app.TABS_H
@@ -319,7 +448,7 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         icon_button(mut v, "side", "Toggle the sidebar", .Side, s.side_open, .ToggleSide)
         v.spacer("gap", fixed(6.0), fixed(1.0))
         let n = s.tabs.len()
-        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 90.0 - p.info) / n.to_f32(), 200.0) }
+        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 120.0 - p.info) / n.to_f32(), 200.0) }
         for i in 0..n {
             let on = i == s.active
             let base = if on { press(0.0, .Some(rgb(PAGE))) } else { press(0.0) }
@@ -341,6 +470,7 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
+        icon_button(mut v, "graph", "Graph (Ctrl+G)", .Graph, s.graph is .Some(_), .ToggleGraph)
         if n > 0 { icon_button(mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
     }
 }
@@ -353,7 +483,7 @@ priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         icon_button(mut v, "back", "Back", .Left, s.past_at > 0, .Back)
         icon_button(mut v, "forward", "Forward", .Right, s.past_at + 1 < s.past.len(), .Forward)
         v.col("path", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            let room = std.num.max(s.panes().body - 330.0, 40.0)
+            let room = std.num.max(s.panes().body - 360.0, 40.0)
             let dir = vault.path.folder(path)
             let x: f32 = 8.0
             if !dir.is_empty() {
@@ -365,7 +495,8 @@ priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let name = fit(mut v, vault.path.stem(path), std.num.max(room - x, 30.0), 12.5, 1)
             put(mut v, name, x, 20.0, room - x, 12.5, 1, SOFT)
         }
-        icon_button(mut v, "rename", "Rename (F2)", .Pencil, false, .Rename)
+        icon_button(mut v, "delete", "Delete note (moves it to .trash)", .Trash, false, .Delete)
+        icon_button(mut v, "rename", "Rename or move (F2)", .Pencil, false, .Rename)
         icon_button(mut v, "search", "Find in note (Ctrl+F)", .Search, s.find is .Some(_), .Find)
         v.spacer("gap", fixed(8.0), fixed(1.0))
         let group = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BACK)) })
@@ -453,6 +584,9 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
             .Row { head, odd: _, last: _ } => {
                 if head { fill(mut v, x, 0.0, l.w, l.h, rgb(SURFACE), 0.0) }
                 fill(mut v, x, l.h - 1.0, l.w, 1.0, rgb(0x33363d))
+            }
+            .Pic { slot, w } => v.col("pic", ui.Box { w: fixed(x + w), h: fixed(l.h), pad: ui.Insets { left: x, top: 6.0 } }) { mut v =>
+                v.image("image", ui.Size { w, h: l.h - 12.0 }, ui.ImageId { raw: slot.to_u32() })
             }
             _ => {}
         }
@@ -1026,7 +1160,14 @@ priv fn dialog(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                     v.text("text", "Another program wrote ${vault.path.stem(path)} after you opened it. Nothing was saved yet.", text)
                     buttons(mut v, "Use the version on disk", .Answer(.Reload), .Some("Overwrite it"), .Answer(.Overwrite))
                 }
+                .Delete(path) => {
+                    v.text("head", "Delete this note?", head)
+                    v.text("text", "${vault.path.stem(path)} moves to the .trash folder of your vault.", text)
+                    buttons(mut v, "Delete", .Answer(.Delete), .None)
+                }
             }
+            // The card covers the window's own shortcuts, so Escape is bound here too.
+            if !(s.dialog is .Name { from: _, text: _, error: _ }) { v.key(.Escape, ui.Mods {}, .Escape) }
         }
         v.on_click(.Idle)
     }
