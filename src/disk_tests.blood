@@ -1,0 +1,99 @@
+namespace vault.disk
+
+priv fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "$root/$rel"
+    std.sys.Fs.make_dir_all(std.path.parent(full) ?? root.clone())?
+    std.sys.Fs.write(full, std.bytes.of_str(text))?
+}
+
+test "load indexes notes and skips everything else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "[[Deep]] #x")?
+        put(root, "a/b/Deep.md", "deep")?
+        put(root, ".git/Hidden.md", "no")?
+        put(root, ".obsidian/cache/C.md", "no")?
+        put(root, "node_modules/m/README.md", "no")?
+        put(root, "a/image.png", "no")?
+        let got = load(root)?
+        assert got.index.len() == 2
+        assert std.text.join(got.index.folders, " ") == "a a/b"
+        assert got.index.backlinks(got.index.find_path("a/b/Deep.md") ?? 9).len() == 1
+        assert got.skipped.is_empty()
+    }
+}
+
+test "save refuses to overwrite a file that changed on disk" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "N.md", "one\n")?
+        let d = open(root, "N.md")?
+        d.text = "mine\n"
+        put(root, "N.md", "theirs\n")?
+        assert save(root, "N.md", d) is .Conflict
+        assert std.sys.Fs.read_text("$root/N.md")? == "theirs\n"
+        assert save(root, "N.md", d, true) is .Done(_)
+        assert std.sys.Fs.read_text("$root/N.md")? == "mine\n"
+    }
+}
+
+test "a second save after the first is not a conflict" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "N.md", "\u{feff}a\r\nb\r\n")?
+        let d = open(root, "N.md")?
+        assert d.crlf && d.bom && d.text == "a\nb\n"
+        d.text = "a\nc\n"
+        for _i in 0..2 {
+            if save(root, "N.md", d) is .Done(stamp) { d.stamp = stamp } else { std.r#test.fail_msg("not saved") }
+        }
+        assert std.sys.Fs.read_text("$root/N.md")? == "\u{feff}a\r\nc\r\n"
+    }
+}
+
+test "files that are not UTF-8 open read-only" {
+    let d = decode([0x61, 0xFF, 0x62])
+    assert d.read_only
+    assert decode(b"mixed\r\nends\n").text == "mixed\r\nends\n"
+}
+
+test "traversal never reads, writes or renames outside the vault" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let root = "$base/vault"
+        put(base, "secret.md", "secret")?
+        put(root, "N.md", "note")?
+        for bad in ["../secret.md", "..\\secret.md", "a/../../secret.md", "$base/secret.md"] {
+            let opened = (try { open(root, bad)? }).ok()
+            if opened is .Some(_) { std.r#test.fail_msg("read $bad") }
+            assert save(root, bad, Doc { text: "x" }, true) is .Failed(_)
+            assert create(root, bad, "x") is .Failed(_)
+            assert rename(root, "N.md", bad).is_some()
+        }
+        assert std.sys.Fs.read_text("$base/secret.md")? == "secret"
+        assert std.sys.Fs.read_text("$root/N.md")? == "note"
+    }
+}
+
+test "create and rename never replace a note" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        assert create(root, "new/One.md", "1") is .Done(_)
+        assert create(root, "new/One.md", "2") is .Failed(_)
+        assert create(root, "Two.md", "2") is .Done(_)
+        assert rename(root, "Two.md", "new/One.md").is_some()
+        assert rename(root, "Two.md", "moved/Three.md").is_none()
+        assert std.sys.Fs.read_text("$root/new/One.md")? == "1"
+        assert std.sys.Fs.read_text("$root/moved/Three.md")? == "2"
+    }
+}

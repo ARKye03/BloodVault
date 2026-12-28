@@ -1,0 +1,174 @@
+/// Reading and writing a vault folder. Every path goes through `vault.path`, and a save never
+/// replaces content the app has not seen.
+namespace vault.disk
+
+pub struct Loaded {
+    pub index: vault.index.Index
+    /// Files left out: too large or unreadable.
+    pub skipped: Vec<str>
+    pub list_ns: u64
+    pub read_ns: u64
+    pub link_ns: u64
+}
+
+/// A note as the editor holds it, with what is needed to write it back unchanged.
+pub struct Doc {
+    /// Always `\n` line endings.
+    pub text: str
+    pub crlf: bool = false
+    pub bom: bool = false
+    /// The file is not valid UTF-8, so saving would damage it.
+    pub read_only: bool = false
+    /// Hash of the bytes on disk when they were last read or written.
+    pub stamp: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum Saved {
+    Done { stamp: u64 }
+    /// The file changed since it was read. Nothing was written.
+    Conflict
+    Failed { why: str }
+}
+
+priv fn why(e: std.sys.IoError) -> str { "$e" }
+
+priv struct Tree { files: Vec<str> = [], folders: Vec<str> = [], skipped: Vec<str> = [] }
+
+/// Lists folders depth first. Links and junctions are not followed, so the walk stays inside.
+priv fn list(root: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Tree {}
+    let todo: Vec<str> = [""]
+    let first = true
+    while (try { todo.pop()? }).ok() is .Some(dir) {
+        let full: str = if dir.is_empty() { root.clone() } else { vault.path.resolve(root, dir) ?? root.clone() }
+        let entries: Vec<std.sys.DirEntry> = if first { std.sys.Fs.list(full)? } else {
+            std.sys.Fs.list(full) catch { std.sys.IoError { .. } => { out.skipped.push(dir.clone()); [] } }
+        }
+        first = false
+        for e in entries {
+            let rel: str = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+            // Names the vault rules refuse could not be opened or saved safely.
+            if vault.path.clean(rel) is .Some(same) && same == rel {} else { continue }
+            match e.kind {
+                .Dir => if !vault.path.is_ignored_dir(e.name) {
+                    out.folders.push(rel.clone())
+                    todo.push(move rel)
+                }
+                .File => if vault.path.is_markdown(e.name) { out.files.push(move rel) }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+priv enum Read { Note { note: vault.index.Note }, Skipped { path: str } }
+
+priv fn read_one(root: str, rel: str) -> Read needs { std.sys.Fs } {
+    let full = vault.path.resolve(root, rel) ?? ""
+    if full.is_empty() { return .Skipped(rel.clone()) }
+    let data = std.sys.Fs.read_regular_bounded(full, vault.index.MAX_NOTE_BYTES) catch {
+        std.sys.IoError { .. } => return .Skipped(rel.clone())
+    }
+    .Note(vault.index.Note.new(rel, std.text.from_utf8_lossy(data.view_of())))
+}
+
+/// Reads and indexes every note below `root` on all cores.
+pub fn load(root: str) -> Loaded needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let t = std.time.Timer.start()
+    let tree = list(root)?
+    let list_ns = t.elapsed_ns()
+    let parts = std.tasks.par_map_dynamic(tree.files, 32, { rel => read_one(root, rel) })
+    let read_ns = t.elapsed_ns() - list_ns
+    let notes: Vec<vault.index.Note> = Vec.with_capacity(parts.len())
+    for p in move parts {
+        match move p {
+            .Note(note) => notes.push(move note)
+            .Skipped(path) => tree.skipped.push(move path)
+        }
+    }
+    let index = vault.index.build(move notes, move tree.folders)
+    Loaded { index: move index, skipped: move tree.skipped, list_ns, read_ns, link_ns: t.elapsed_ns() - list_ns - read_ns }
+}
+
+/// The real path of `rel`, refused when a link in the way leads out of the vault.
+priv fn locate(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = vault.path.resolve(root, rel) ?? ""
+    if full.is_empty() { fail std.sys.IoError { kind: .Invalid, path: rel.clone() } }
+    let real_root = std.sys.Fs.resolve(root)?
+    let probe = if std.sys.Fs.exists(full)? { full.clone() } else { std.path.parent(full) ?? root.clone() }
+    while !std.sys.Fs.exists(probe)? { probe = std.path.parent(probe) ?? root.clone() }
+    if !vault.path.contains(real_root, std.sys.Fs.resolve(probe)?) {
+        fail std.sys.IoError { kind: .Denied, path: rel.clone() }
+    }
+    full
+}
+
+pub fn decode(data: [u8]) -> Doc {
+    let stamp = std.hash.xxh64(data, 0)
+    let bom = data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF
+    let body = if bom { data[3..] } else { data }
+    let read_only = !std.bytes.is_valid_utf8(body)
+    let raw = std.text.from_utf8_lossy(body)
+    // Only a file that uses `\r\n` everywhere is converted, so mixed files keep their bytes.
+    let feeds = std.bytes.count_byte(raw, '\n')
+    let crlf = feeds > 0 && raw.count("\r\n") == feeds
+    let text = if crlf { raw.replace("\r\n", "\n") } else { move raw }
+    Doc { text: move text, crlf, bom, read_only, stamp }
+}
+
+priv fn encode(d: Doc) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(d.text.len() + 3)
+    if d.bom { out.push_bytes([0xEF, 0xBB, 0xBF]) }
+    if d.crlf { out.push_str(d.text.replace("\n", "\r\n")) } else { out.push_str(d.text) }
+    out
+}
+
+pub fn open(root: str, rel: str) -> Doc needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = locate(root, rel)?
+    let data = std.sys.Fs.read_regular_bounded(full, vault.index.MAX_NOTE_BYTES)?
+    decode(data.view_of())
+}
+
+/// Writes `d` over `rel` unless the file on disk is no longer the one `d` came from.
+/// `force` skips that check after the user has chosen to overwrite.
+pub fn save(root: str, rel: str, d: Doc, force: bool = false) -> Saved needs { std.sys.Fs } {
+    if d.read_only { return .Failed("this file is not UTF-8 text") }
+    try {
+        let full = locate(root, rel)?
+        if !force && std.sys.Fs.exists(full)? {
+            let now = std.sys.Fs.read_regular_bounded(full, vault.index.MAX_NOTE_BYTES)?
+            if std.hash.xxh64(now.view_of(), 0) != d.stamp { return .Conflict }
+        }
+        let data = encode(d)
+        std.sys.Fs.write_atomic(full, data.view_of())?
+        .Done(std.hash.xxh64(data.view_of(), 0))
+    } catch { std.sys.IoError { kind, path } => .Failed(why(std.sys.IoError { kind, path })) }
+}
+
+/// Creates `rel` with `text`. An existing file is never touched.
+pub fn create(root: str, rel: str, text: str) -> Saved needs { std.sys.Fs } {
+    try {
+        let full = locate(root, rel)?
+        if std.sys.Fs.exists(full)? { return .Failed("a note named ${vault.path.stem(rel)} already exists there") }
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? root.clone())?
+        let fd = std.sys.Fs.open(full, .CreateNew)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+        .Done(std.hash.xxh64(text, 0))
+    } catch { std.sys.IoError { kind, path } => .Failed(why(std.sys.IoError { kind, path })) }
+}
+
+/// Moves a note. Refuses to replace another file.
+pub fn rename(root: str, from: str, to: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let a = locate(root, from)?
+        let b = locate(root, to)?
+        let only_case = std.os.windows() && std.text.eq_ignore_ascii_case(from, to)
+        if !only_case && std.sys.Fs.exists(b)? { return .Some("a note named ${vault.path.stem(to)} already exists there") }
+        std.sys.Fs.make_dir_all(std.path.parent(b) ?? root.clone())?
+        std.sys.Fs.rename(a, b)?
+        .None
+    } catch { std.sys.IoError { kind, path } => .Some(why(std.sys.IoError { kind, path })) }
+}
