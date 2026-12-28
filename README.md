@@ -23,14 +23,41 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 
 - Search by name, folder, text and `#tag` in one box. Each result shows the line that matched. The time under the list is measured on every keystroke.
 - Backlinks for the open note, with the line that links to it. Click one to jump to that line.
-- Reading view, plain text editor and a split view of both. `Ctrl+E` switches.
-- Headings, lists, task boxes you can tick, quotes, code blocks, tables, links and frontmatter in the reading view.
+- Reading view, editor and a split view of both. `Ctrl+E` switches.
+- Headings, lists, task boxes you can tick, quotes, code blocks, tables, links and frontmatter in the reading view. Drag to select text and copy it.
 - Tabs, back and forward history, find in note, and a tag list that filters the sidebar.
+- The tabs you left open in a vault are open when you come back to it.
 - Renaming a note rewrites the links that point to it. Give the new name with folders to move it. A link to a note that does not exist creates it.
 - Deleting a note asks first and moves it to `.trash` inside the vault.
 - What other programs change in the folder shows up when you come back to the window.
 
+## Writing
+
+The editor shows the note formatted while you type. Only the paragraph under the cursor shows its Markdown symbols, so you fix a link or a heading where you are.
+
+![The formatted editor](docs/live.png)
+
+Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are saved on their own a moment after you stop typing, when you switch tabs and when you close the window. The split view shows the source on one side and the result on the other.
+
 ![Split view](docs/editor.png)
+
+## Tasks, daily notes and templates
+
+`Ctrl+T` lists every open task box of the vault, grouped by note. Tick one there or jump to its line.
+
+![Task list](docs/tasks.png)
+
+`Ctrl+D` opens the note of today and makes it if it is not there. `Ctrl+Shift+T` inserts a template where the cursor is. Both use what the vault already has in `.obsidian` for daily notes and templates (folder, date format, template). Without that, the daily note goes in the root as `YYYY-MM-DD.md`, templates come from a folder called `Templates`, and `Templates/Daily.md` starts each day. `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` are filled in.
+
+## Diagrams
+
+Mermaid flowcharts are drawn by the app itself, with no web view.
+
+![A Mermaid flowchart](docs/mermaid.png)
+
+`graph` and `flowchart` in the four directions, the common node shapes, solid, dotted and thick lines, and text on them. A chart with `subgraph`, and any other kind of diagram, stays on screen as code.
+
+## Graph and pictures
 
 `Ctrl+G` draws the whole vault as a graph: one point for each note, one line for each link. Drag to move, use the wheel to zoom and click a point to open its note.
 
@@ -40,7 +67,7 @@ Pictures of the vault show in the reading view, written as `![[photo.png]]`, `![
 
 ![A note with a picture](docs/pictures.png)
 
-Saving writes to a temporary file and swaps it in. If another program changed the note since you opened it, BloodVault asks before it writes. Line endings and the byte order mark stay as they were.
+Saving writes to a temporary file and swaps it in. If another program changed the note since you opened it, BloodVault does not overwrite it on its own: it asks which version to keep. Line endings and the byte order mark stay as they were.
 
 ![Notes under a tag](docs/tags.png)
 
@@ -50,6 +77,9 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 | :--- | :--- |
 | `Ctrl+K`, `Ctrl+P` | Search or jump to a note |
 | `Ctrl+E` | Switch between reading and editing |
+| `Ctrl+D` | Note of today |
+| `Ctrl+Shift+T` | Insert a template |
+| `Ctrl+T` | Tasks of the vault |
 | `Ctrl+G` | Graph of the vault |
 | `Ctrl+N`, `F2` | New note, rename or move note |
 | `Ctrl+S` | Save |
@@ -57,6 +87,7 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 | `Alt+Left`, `Alt+Right` | Back, forward |
 | `Ctrl+Tab`, `Ctrl+W` | Next tab, close tab |
 | `Ctrl+B`, `Ctrl+I` | Bold, italic |
+| `Ctrl+A`, `Ctrl+C` | Select all, copy |
 | `Ctrl+\` | Show or hide the sidebar |
 | `Ctrl+R`, `F5` | Read the folder again |
 | `Ctrl+O` | Open another folder |
@@ -116,13 +147,16 @@ What the numbers mean:
 
 Every path goes through one function that refuses `..`, absolute paths, drive letters, alternate streams and device names. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. The only thing it writes outside the vault is the path of the last folder, in `%APPDATA%\BloodVault\last-vault.txt`.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder and the tabs open in each one, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written.
 
-## Limits of 0.2
+## Limits of 0.5
 
-- Not here yet: Mermaid diagrams, plugins, sync, embedded notes, canvas files and block references.
-- The editor shows Markdown as text with colors. There is no live preview while typing in it, the split view does that.
+- Not here yet: plugins, sync, embedded notes, canvas files, block references and diagrams other than flowcharts.
+- Obsidian plugins are JavaScript and do not run here. There is no browser inside.
+- Code blocks have no syntax colors.
+- Folders cannot be created, renamed or deleted from the app, except that a new note can name a folder that does not exist yet.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
+- Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
 - The graph draws up to a few thousand links one by one. In a larger vault it draws a sample of them, and all the links of the point under the pointer.
 - Windows x64 only. The source has no Windows code of its own, but `ui` in Blood 0.0.25 needs Wayland, FreeType and `wgpu-native` headers from a Linux machine, so the cross build from Windows stops at `include directory /usr/include/freetype2 resolves outside package root`. A Linux build has not been tried.
 - Blood itself is before 1.0 and calls its Windows UI experimental.
