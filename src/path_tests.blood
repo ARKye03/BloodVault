@@ -1,0 +1,57 @@
+namespace vault.path
+
+test "clean normalizes separators and dot components" {
+    assert clean("a/b.md") == .Some("a/b.md")
+    assert clean(" a\\b.md ") == .Some("a/b.md")
+    assert clean("./a/./b") == .Some("a/b")
+    assert clean("Año nuevo/Índice.md") == .Some("Año nuevo/Índice.md")
+}
+
+test "clean refuses every way out of the vault" {
+    for bad in [
+        "", "..", "../x", "../../etc/passwd", "a/../../b", "a/..", "..\\..\\x", "a\\..\\..\\b",
+        "/etc/passwd", "\\\\server\\share", "C:\\Windows", "c:x", "x.md:stream", "a//b", "a/",
+        ".. /x", "../", "...", "a/... /b",
+    ] {
+        if clean(bad) is .Some(got) { std.r#test.fail_msg("accepted $bad as $got") }
+    }
+}
+
+test "clean refuses device names, control bytes and shell characters" {
+    for bad in ["NUL", "con.md", "a/COM1.txt", "a\u{0}b", "a\nb", "a?b", "a|b", "<x>", "x*"] {
+        if clean(bad) is .Some(got) { std.r#test.fail_msg("accepted $bad as $got") }
+    }
+    assert clean("console.md").is_some()
+}
+
+test "resolve stays under the root" {
+    assert resolve("C:/vault", "n/a.md") == .Some("C:/vault/n/a.md")
+    assert resolve("C:/vault/", "a.md") == .Some("C:/vault/a.md")
+    assert resolve("C:/vault", "../secret.md").is_none()
+    assert contains("C:/vault", "C:/vault/a.md")
+    assert contains("C:\\vault\\", "C:/vault/a.md")
+    assert contains("C:/vault", "C:/vault")
+    assert !contains("C:/vault", "C:/vault2/a.md")
+    assert !contains("C:/vault", "C:/")
+}
+
+test "note names" {
+    assert clean_note("Plan") == .Some("Plan.md")
+    assert clean_note("Plan.MD") == .Some("Plan.MD")
+    assert clean_note("v1.2 notes") == .Some("v1.2 notes.md")
+    assert clean_note("../Plan").is_none()
+    assert stem("a/b/Plan.md") == "Plan"
+    assert stem("Plan") == "Plan"
+    assert folder("a/b/Plan.md") == "a/b"
+    assert folder("Plan.md") == ""
+    assert file_name("a/Plan.md") == "Plan.md"
+}
+
+test "only plain web links leave the app" {
+    assert is_web_url("https://blood-lang.org/docs?a=1#x")
+    assert is_web_url("HTTP://example.com")
+    for bad in [
+        "javascript:alert(1)", "file:///C:/Windows/System32/calc.exe", "https://", "https:///x", "data:text/html,x",
+        "ms-settings:", "C:\\x.exe", "https://a b", "https://a\"b", " https://a.com", "vbscript:x",
+    ] { if is_web_url(bad) { std.r#test.fail_msg("accepted $bad") } }
+}

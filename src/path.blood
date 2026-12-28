@@ -1,0 +1,110 @@
+/// Vault paths are relative, use `/`, and can never leave the vault root.
+namespace vault.path
+
+priv const RESERVED: [str; 22] = [
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]
+
+/// True when `b` can appear in a file name on both Windows and Linux.
+priv fn is_name_byte(b: u8) -> bool {
+    if b < 32 || b == 127 { return false }
+    match b {
+        '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\' => false
+        _ => true
+    }
+}
+
+/// One path component a vault accepts: no traversal, no device names, no trailing dot or space.
+priv fn is_component(part: str) -> bool {
+    if part.is_empty() || part == "." || part == ".." || part.len() > 240 { return false }
+    for i in 0..part.len() { if !is_name_byte(part.byte(i)) { return false } }
+    if part.starts_with(" ") || part.ends_with(" ") || part.ends_with(".") { return false }
+    let dot = part.find(".") ?? part.len()
+    let low = std.text.ascii_lower_str(part[0..dot].clone())
+    let stem = std.text.trim_end_view(low)
+    for name in RESERVED { if stem == name { return false } }
+    true
+}
+
+/// Normalizes a user or link supplied path. `.None` when it is absolute, empty, names a drive or
+/// a stream, or has a `..` component. Backslashes count as separators on every system.
+pub fn clean(raw: str) -> Option<str> {
+    let text = std.text.replace_ascii_byte(raw.trim(), '\\', '/')
+    if text.is_empty() || text.starts_with("/") || text.ends_with("/") { return .None }
+    let out = ""
+    for part in text.split("/") {
+        if part == "." { continue }
+        if !is_component(part) { return .None }
+        if !out.is_empty() { out.push("/") }
+        out.push(part)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// [[clean]] plus a `.md` extension when the name has none.
+pub fn clean_note(raw: str) -> Option<str> {
+    let rel = clean(raw)?
+    if !is_markdown(rel) { rel.push(".md") }
+    .Some(rel)
+}
+
+pub fn is_markdown(name: str) -> bool {
+    let n = name.len()
+    n > 3 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, n - 3)..n], ".md")
+}
+
+/// The absolute path of `rel`, or `.None` when `rel` would leave `root`.
+pub fn resolve(root: str, rel: str) -> Option<str> {
+    let safe = clean(rel)?
+    let out = root.clone()
+    if !out.ends_with("/") && !out.ends_with("\\") { out.push("/") }
+    out.push(safe)
+    .Some(out)
+}
+
+/// True when the resolved path `path` is `root` or lies below it.
+pub fn contains(root: str, path: str) -> bool {
+    let r = std.text.replace_ascii_byte(root, '\\', '/')
+    let p = std.text.replace_ascii_byte(path, '\\', '/')
+    while r.ends_with("/") { r = r[0..r.len() - 1].clone() }
+    if p.len() < r.len() || !p.is_char_boundary(r.len()) { return false }
+    let head = p[0..r.len()]
+    let same = if std.os.windows() { std.text.eq_ignore_ascii_case(head, r) } else { head == r }
+    same && (p.len() == r.len() || p.byte(r.len()) == '/')
+}
+
+/// The last component without `.md`.
+pub fn stem(rel: str) -> str {
+    let base = file_name(rel)
+    if is_markdown(base) { base[0..base.len() - 3].clone() } else { base }
+}
+
+pub fn file_name(rel: str) -> str {
+    let at = std.text.rfind(rel, "/") catch { NotFound {} => return rel.clone() }
+    rel[at + 1..rel.len()].clone()
+}
+
+/// The folder holding `rel`, empty at the vault root.
+pub fn folder(rel: str) -> str {
+    let at = std.text.rfind(rel, "/") catch { NotFound {} => return "" }
+    rel[0..at].clone()
+}
+
+/// Folders the index never enters.
+pub fn is_ignored_dir(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "target" || name == "$$RECYCLE.BIN"
+}
+
+/// Links the app may hand to the system browser. Everything else stays text.
+pub fn is_web_url(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    let rest = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return false }
+    if low.len() <= rest || low.len() > 2048 { return false }
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b <= 32 || b == 127 || b == '"' || b == '<' || b == '>' || b == '\\' || b == '`' { return false }
+    }
+    low.byte(rest) != '/'
+}
