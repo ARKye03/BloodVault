@@ -54,7 +54,7 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 ## Download
 
-Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. There is no installer. It needs 64-bit Windows and the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe), which many PCs already have. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
+Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. There is no installer. It needs 64-bit Windows and nothing else installed. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
 
 ## Build
 
@@ -66,6 +66,8 @@ dist/bloodvault.exe path/to/vault
 ```
 
 Without a folder it opens the last one, or asks. Run the tests with `blood test src`.
+
+A program built that way needs the Visual C++ runtime on the PC that runs it. The released one is built with `python tools/build_release.py`, which links that part in.
 
 ## Measurements
 
