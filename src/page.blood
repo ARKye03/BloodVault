@@ -52,6 +52,8 @@ pub struct Seg {
     pub look: Look
     /// Where `text` starts in `Page.text`.
     pub at: u64
+    /// Where each byte of `text` begins across the run, and where the last one ends.
+    pub xs: Vec<f32>
 }
 
 @derive(Copy, Eq, Show)
@@ -86,6 +88,8 @@ pub struct Line {
     pub kind: Kind
     /// Byte offset in the note of the block this line came from.
     pub src: u64
+    /// Where the text of this line starts in `Page.text`.
+    pub at: u64
     /// Left edge of each quote bar beside this line.
     pub bars: Vec<f32>
     pub mark: Mark
@@ -153,6 +157,23 @@ priv fn Fonts.sum(mut f: Fonts, text: str, from: u64, to: u64, look: Look) -> f3
     w
 }
 
+/// Where each byte of `text` begins in a run `w` wide. Adding letters one by one ignores
+/// kerning, so the result is stretched to the measured width.
+priv fn Fonts.stops(mut f: Fonts, text: str, look: Look, w: f32) -> Vec<f32> needs { Metrics } {
+    let out: Vec<f32> = Vec.filled(text.len() + 1, 0.0)
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        for k in i..i + d.len { out[k] = x }
+        x += f.advance(d.c, look.face, look.size)
+        i += d.len
+    }
+    out[text.len()] = x
+    if x > 0.0 { for k in 0..out.len() { out[k] *= w / x } }
+    out
+}
+
 /// Distance from the top of a run's box to its baseline.
 priv fn ascent(look: Look) -> f32 { look.size * (if look.face == MONO { 0.977 } else { 1.079 }) }
 
@@ -199,7 +220,7 @@ priv fn set_row(pieces: Vec<Piece>, atoms: Vec<Atom>, mut fonts: Fonts) -> Vec<S
         let text: str = pieces[a.piece].text[a.start..end].clone()
         let w = Metrics.width(text, look.face, look.size)
         if look.chip { x += 4.0 }
-        out.push(Seg { x, y: 0.0, w, text: move text, look, at: 0 })
+        out.push(Seg { x, y: 0.0, w, text: move text, look, at: 0, xs: [] })
         x += w
         if look.chip { x += 4.0 }
         i = j
@@ -291,10 +312,11 @@ priv fn Flow.push(mut f: Flow, kind: Kind, h: f32, move segs: Vec<Seg>, soft: bo
         let bars: Vec<f32> = []
         for i in 0..keep { bars.push(f.bars[i]) }
         let gap = f.gap
-        f.page.lines.push(Line { y: f.page.h, h: gap, x: f.left, w: 0.0, kind: .Gap, src: f.src, bars: move bars, mark: .None, segs: [] })
+        f.page.lines.push(Line { y: f.page.h, h: gap, x: f.left, w: 0.0, kind: .Gap, src: f.src, at: f.page.text.len(), bars: move bars, mark: .None, segs: [] })
         f.page.h += gap
     }
     f.gap = 0.0
+    let start = f.page.text.len()
     let edge: f32 = 0.0
     for i in 0..segs.len() {
         if i > 0 && segs[i].x > edge + 1.0 { f.page.text.push(" ") }
@@ -304,7 +326,7 @@ priv fn Flow.push(mut f: Flow, kind: Kind, h: f32, move segs: Vec<Seg>, soft: bo
     }
     f.page.text.push(if soft { " " } else { "\n" })
     let mark = std.mem.replace(mut f.mark, .None)
-    f.page.lines.push(Line { y: f.page.h, h, x: f.left, w: f.right - f.left, kind, src: f.src, bars: f.bars.clone(), mark: move mark, segs: move segs })
+    f.page.lines.push(Line { y: f.page.h, h, x: f.left, w: f.right - f.left, kind, src: f.src, at: start, bars: f.bars.clone(), mark: move mark, segs: move segs })
     f.page.h += h
 }
 
@@ -602,7 +624,7 @@ priv fn Flow.code(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
         let segs: Vec<Seg> = []
         if r.end > r.start {
             let t: str = body[r.start..r.end].clone()
-            segs.push(Seg { x: 16.0, y: 0.0, w: vault.edit.cols_between(body, r.start, r.end).to_f32() * cell, text: move t, look, at: 0 })
+            segs.push(Seg { x: 16.0, y: 0.0, w: vault.edit.cols_between(body, r.start, r.end).to_f32() * cell, text: move t, look, at: 0, xs: [] })
         }
         let first = i == 0
         let last = i + 1 == rows.len()
@@ -698,7 +720,7 @@ priv fn Flow.props(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
                 let name = p.key.clone()
                 let key_look = Look { size: 13.0, ink: .Muted }
                 let w = Metrics.width(name, BODY, 13.0)
-                segs.insert(0, Seg { x: 0.0, y: 0.0, w, text: move name, look: key_look, at: 0 }) catch { NotFound {} => {} }
+                segs.insert(0, Seg { x: 0.0, y: 0.0, w, text: move name, look: key_look, at: 0, xs: [] }) catch { NotFound {} => {} }
             }
             first = false
             seat(mut segs, 24.0, 13.0)
@@ -868,6 +890,13 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                     f.gap = 14.0
                 }
             }
+        }
+    }
+    for i in 0..f.page.lines.len() {
+        for k in 0..f.page.lines[i].segs.len() {
+            let text: str = f.page.lines[i].segs[k].text.clone()
+            let xs = fonts.stops(text, f.page.lines[i].segs[k].look, f.page.lines[i].segs[k].w)
+            f.page.lines[i].segs[k].xs = move xs
         }
     }
     move f.page

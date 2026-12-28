@@ -1,0 +1,42 @@
+namespace vault.select.tests
+
+priv fn lay(text: str) -> vault.page.Page {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        vault.page.build(text, 600.0, mut fonts, { _ => true })
+    }
+}
+
+/// The middle height of the first line holding `word`.
+priv fn height_of(p: vault.page.Page, word: str) -> f32 {
+    for l in p.lines {
+        for g in l.segs { if g.text.contains(word) { return l.y + l.h / 2.0 } }
+    }
+    -1.0
+}
+
+test "a point lands on the letter under it" {
+    let p = lay("plain **bold** tail\n")
+    // Body text is 15 pt and every character half that wide on the grid.
+    assert vault.select.offset_at(p, 0.0, 12.0) == 0
+    assert vault.select.offset_at(p, 15.0, 12.0) == 2
+    assert vault.select.offset_at(p, 4000.0, 12.0) == p.text.len() - 1
+    assert vault.select.offset_at(p, 10.0, -5.0) == 0
+    assert vault.select.offset_at(p, 10.0, 4000.0) == p.text.len()
+    let (a, z) = vault.select.word(p, 7)
+    assert p.text[a..z] == "bold"
+}
+
+test "copying keeps paragraphs apart and lists as lists" {
+    let p = lay("# Title\n\nOne two.\n\n- first\n- [x] done\n\n1. last\n")
+    let got = vault.select.plain(p, 0, p.text.len())
+    assert got == "Title\n\nOne two.\n\n- first\n- [x] done\n\n1. last"
+    let at = vault.select.offset_at(p, 30.0, height_of(p, "One"))
+    let (a, z) = vault.select.block(p, at)
+    assert vault.select.plain(p, a, z) == "One two."
+}
+
+test "a wrapped paragraph copies as one line" {
+    let p = lay("word ".repeat(40))
+    assert !vault.select.plain(p, 0, p.text.len()).contains("\n")
+}
