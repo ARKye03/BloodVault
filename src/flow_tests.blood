@@ -1,0 +1,59 @@
+namespace vault.flow.tests
+
+priv fn read(src: str) -> vault.flow.Graph { vault.flow.parse(src) ?? vault.flow.Graph {} }
+
+priv fn drawn(src: str, width: f32 = 900.0) -> vault.flow.Drawing {
+    provide { vault.page.Metrics.Grid } { vault.flow.draw(src, width) ?? vault.flow.Drawing {} }
+}
+
+/// Where the word `text` sits.
+priv fn spot(d: vault.flow.Drawing, text: str) -> (f32, f32) {
+    for w in d.words { if w.text == text { return (w.x + w.w / 2.0, w.y) } }
+    (-1.0, -1.0)
+}
+
+test "nodes, shapes and every kind of line are read" {
+    let g = read("%% a comment\nflowchart LR\n  A[Start] --> B{Is it?}\n  B -->|yes| C(Round) & D((Circle))\n  B -- no --> E([Stop]); E -.-> A\n  D ==> F[\"a (quoted) [label]\"]\n  F --- G:::warm\n  G -. maybe .-> A\n  style A fill:#f00\n  my-node-->G")
+    assert g.dir == .Right && g.nodes.len() == 8
+    assert g.nodes[0].label == "Start" && g.nodes[0].shape == .Rect
+    assert g.nodes[1].shape == .Diamond && g.nodes[2].shape == .Round && g.nodes[3].shape == .Circle
+    assert g.nodes[4].shape == .Stadium && g.nodes[5].label == "a (quoted) [label]"
+    assert g.nodes[7].id == "my-node"
+    assert g.edges.len() == 9
+    assert g.edges[1].label == "yes" && g.edges[2].label == "yes"
+    assert g.edges[3].label == "no" && g.edges[3].head
+    assert g.edges[4].style == .Dotted && g.edges[5].style == .Thick
+    assert !g.edges[6].head && g.edges[7].label == "maybe" && g.edges[7].style == .Dotted
+}
+
+test "what is not a flowchart this reads stays as code" {
+    for src in ["sequenceDiagram\n A->>B: hi", "graph TD\nsubgraph one\n A-->B\nend", "graph XY\nA-->B", "graph TD\nA-->", "graph TD\nA[open", "graph TD\nA x--x B", "", "pie\n \"a\": 3"] {
+        assert vault.flow.parse(src) is .None
+    }
+}
+
+test "ranks go the way the header says" {
+    let down = drawn("graph TD\nA-->B-->C\nA-->C")
+    assert spot(down, "A").1 < spot(down, "B").1 && spot(down, "B").1 < spot(down, "C").1
+    let up = drawn("graph BT\nA-->B")
+    assert spot(up, "A").1 > spot(up, "B").1
+    let right = drawn("graph LR\nA-->B")
+    assert spot(right, "A").0 < spot(right, "B").0
+    let left = drawn("graph RL\nA-->B")
+    assert spot(left, "A").0 > spot(left, "B").0
+    // Siblings share a rank and do not overlap.
+    let fork = drawn("graph TD\nA-->B\nA-->C")
+    assert spot(fork, "B").1 == spot(fork, "C").1 && std.f32.abs(spot(fork, "B").0 - spot(fork, "C").0) > 60.0
+}
+
+test "cycles, self loops and labels draw inside the drawing" {
+    let d = drawn("graph TD\nA-->B\nB-->|again|A\nB-->B")
+    assert spot(d, "A").1 < spot(d, "B").1 && spot(d, "again").0 > 0.0
+    for s in d.strokes { assert s.x0 >= 0.0 && s.x0 <= d.w && s.y1 >= 0.0 && s.y1 <= d.h }
+    for r in d.rects { assert r.x >= 0.0 && r.x + r.w <= d.w + 0.1 && r.y + r.h <= d.h + 0.1 }
+}
+
+test "a wide chart is shrunk to the column" {
+    let d = drawn("graph LR\nA[a long name here]-->B[another long name]-->C[and one more of them]-->D[the last one]", 300.0)
+    assert d.w <= 300.01 && d.size < 13.5 && !d.words.is_empty()
+}
