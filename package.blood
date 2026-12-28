@@ -6,7 +6,8 @@ Package {
     entry: "vault.main"
     toolchain: "0.0.25"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
-    ffi: Ffi {}
+    // The app has a window of its own, so Windows should not add a console.
+    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
