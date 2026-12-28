@@ -359,7 +359,33 @@ priv fn tasks_pane(s: vault.app.State, b: vault.tasks.Board, mut v: ui.View<vaul
 priv fn task_row(b: vault.tasks.Board, mut v: ui.View<vault.app.Msg>, i: u64, left: f32, col: f32) {
     if i >= b.rows.len() { return }
     let mid = vault.app.TASK_H / 2.0
+    let head = b.rows[i].head
+    let done = b.rows[i].done
     v.stack_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TASK_H) }) { mut v =>
+        // Painting comes first: anything painted after a child lands on that child.
+        if head {
+            let path: str = b.rows[i].path.clone()
+            let name = fit(mut v, vault.path.stem(path), col * 0.6, 13.5, 2)
+            let nw = v.measure_text(name, ui.Font.sized(13.5, 2))
+            put(mut v, name, left, mid + 3.0, nw, 13.5, 2, TEXT)
+            let dir = vault.path.folder(path)
+            let note = if dir.is_empty() { "${b.rows[i].left} open" } else { "$dir, ${b.rows[i].left} open" }
+            put(mut v, note, left + nw + 12.0, mid + 4.0, col - nw - 12.0, 12.0, 0, MUTED)
+        } else {
+            let text = fit(mut v, vault.tasks.shown(b.rows[i].text), col - 34.0, 14.0, 0)
+            put(mut v, text, left + 30.0, mid, col - 34.0, 14.0, 0, if done { MUTED } else { TEXT })
+            if done {
+                let tw = v.measure_text(text, ui.Font.sized(14.0, 0))
+                fill(mut v, left + 30.0, mid + 0.5, tw, 1.0, rgb(MUTED))
+            }
+            let at = ui.Rect.new(left + 3.0, mid - 8.0, 16.0, 16.0)
+            if done {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(RED), radius: 4.0 })
+                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + 3.0, mid - 8.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
+            } else {
+                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
+            }
+        }
         let hit = v.style(press(6.0))
         v.col("row", ui.Box { w: fixed(left + col), h: .Fill, pad: ui.Insets { left: left - 8.0 } }) { mut v =>
             v.rect("hit", box_of(col + 8.0, vault.app.TASK_H, hit))
@@ -369,31 +395,8 @@ priv fn task_row(b: vault.tasks.Board, mut v: ui.View<vault.app.Msg>, i: u64, le
             .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Tasks, by: dy })
             _ => .Pass
         } }
-        if b.rows[i].head {
-            let path: str = b.rows[i].path.clone()
-            let name = fit(mut v, vault.path.stem(path), col * 0.6, 13.5, 2)
-            let nw = v.measure_text(name, ui.Font.sized(13.5, 2))
-            put(mut v, name, left, mid + 3.0, nw, 13.5, 2, TEXT)
-            let dir = vault.path.folder(path)
-            let note = if dir.is_empty() { "${b.rows[i].left} open" } else { "$dir, ${b.rows[i].left} open" }
-            put(mut v, note, left + nw + 12.0, mid + 4.0, col - nw - 12.0, 12.0, 0, MUTED)
-        } else {
-            let done = b.rows[i].done
-            let text = fit(mut v, vault.tasks.shown(b.rows[i].text), col - 34.0, 14.0, 0)
-            put(mut v, text, left + 30.0, mid, col - 34.0, 14.0, 0, if done { MUTED } else { TEXT })
-            if done {
-                let tw = v.measure_text(text, ui.Font.sized(14.0, 0))
-                fill(mut v, left + 30.0, mid + 0.5, tw, 1.0, rgb(MUTED))
-            }
-            let y = mid - 8.0
-            let at = ui.Rect.new(left + 3.0, y, 16.0, 16.0)
-            if done {
-                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(RED), radius: 4.0 })
-                let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(left + 3.0, y - 0.5, 16.0, 17.0), color: rgb(0xffffff), font: ui.Font.aligned(12.0, 3, .Center) })
-            } else {
-                let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
-            }
-            v.col("tick", ui.Box { w: fixed(left + 22.0), h: fixed(y + 19.0), pad: ui.Insets { left: left, top: y - 3.0 } }) { mut v =>
+        if !head {
+            v.col("tick", ui.Box { w: fixed(left + 22.0), h: fixed(mid + 11.0), pad: ui.Insets { left: left, top: mid - 11.0 } }) { mut v =>
                 let style = v.style(press(4.0))
                 v.rect("hit", box_of(22.0, 22.0, style))
                 v.on_click(.TaskTick(i))
