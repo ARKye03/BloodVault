@@ -1,0 +1,95 @@
+namespace vault.index
+
+priv fn sample() -> Index {
+    build([
+        Note.new("Home.md", "Go to [[plan]] and [[Ideas/Deep|deep]].\n[[Missing]]\n"),
+        Note.new("Work/Plan.md", "---\naliases: [Roadmap]\n---\nSee [[Home]] #work/now\n[[Home#Top|top]]\n"),
+        Note.new("Archive/2025/Plan.md", "old [[Work/Plan]] #work"),
+        Note.new("Ideas/Deep.md", "[[roadmap]] #Idea [[Plan]]"),
+        Note.new("Archive/2025/Log.md", "[[Plan]] [[../../secret]] [[C:/Windows/win]]"),
+    ], ["Work", "Archive", "Archive/2025", "Ideas"])
+}
+
+priv fn path_of(ix: Index, id: Option<u32>) -> str {
+    if id is .Some(i) { ix.notes[i.to_u64()].path.clone() } else { "none" }
+}
+
+priv fn backs(ix: Index, path: str) -> str {
+    let out = ""
+    let id = ix.find_path(path) ?? NONE
+    for b in ix.backlinks(id) { out.push("${ix.notes[b.note.to_u64()].path}:${b.line} ") }
+    out.trim()
+}
+
+test "notes and folders are sorted" {
+    let ix = sample()
+    let got = ""
+    for n in ix.notes { got.push("${n.path} ") }
+    assert got == "Archive/2025/Log.md Archive/2025/Plan.md Home.md Ideas/Deep.md Work/Plan.md "
+    assert std.text.join(ix.folders, " ") == "Archive Archive/2025 Ideas Work"
+}
+
+test "links resolve by folder, then the shortest path, then alias" {
+    let ix = sample()
+    let log = ix.find_path("Archive/2025/Log.md") ?? NONE
+    assert path_of(ix, ix.resolve("Plan", NONE)) == "Work/Plan.md"
+    assert path_of(ix, ix.resolve("Plan", log)) == "Archive/2025/Plan.md"
+    assert path_of(ix, ix.resolve("2025/plan", NONE)) == "Archive/2025/Plan.md"
+    assert path_of(ix, ix.resolve("ROADMAP", NONE)) == "Work/Plan.md"
+    assert ix.resolve("5/Plan", NONE).is_none()
+    assert ix.resolve("Missing", NONE).is_none()
+}
+
+test "a link never resolves outside the vault" {
+    let ix = sample()
+    for bad in ["../../secret", "../Home", "..\\Home", "C:/Windows/win", "/etc/passwd", "a/../Home"] {
+        if ix.resolve(bad, NONE) is .Some(id) { std.r#test.fail_msg("$bad reached ${ix.notes[id.to_u64()].path}") }
+    }
+}
+
+test "backlinks list every linking line" {
+    let ix = sample()
+    assert backs(ix, "Home.md") == "Work/Plan.md:3 Work/Plan.md:4"
+    assert backs(ix, "Work/Plan.md") == "Archive/2025/Plan.md:0 Home.md:0 Ideas/Deep.md:0 Ideas/Deep.md:0"
+    assert backs(ix, "Archive/2025/Plan.md") == "Archive/2025/Log.md:0"
+}
+
+test "tags are counted by frequency" {
+    let ix = sample()
+    let got = ""
+    for t in ix.tags { got.push("${t.name}=${t.count} ") }
+    assert got == "Idea=1 work=1 work/now=1 "
+}
+
+test "put and drop keep the graph current" {
+    let ix = sample()
+    ix.put("Missing.md", "back to [[Home]]")
+    assert ix.len() == 6
+    assert backs(ix, "Missing.md") == "Home.md:1"
+    assert backs(ix, "Home.md") == "Missing.md:0 Work/Plan.md:3 Work/Plan.md:4"
+    ix.put("Work/Plan.md", "no links now")
+    assert backs(ix, "Home.md") == "Missing.md:0"
+    assert ix.resolve("Roadmap", NONE).is_none()
+    ix.drop("Missing.md")
+    assert backs(ix, "Home.md") == ""
+    assert ix.resolve("Missing", NONE).is_none()
+    ix.put("New/Sub/A.md", "x")
+    assert ix.folders.contains("New") && ix.folders.contains("New/Sub")
+}
+
+test "retarget rewrites only links to the renamed note" {
+    let ix = sample()
+    let plan = ix.find_path("Work/Plan.md") ?? NONE
+    let old = ix.find_path("Archive/2025/Plan.md") ?? NONE
+    let home = ix.find_path("Home.md") ?? NONE
+    let deep = ix.find_path("Ideas/Deep.md") ?? NONE
+    assert ix.retarget(old, plan, "Work/Q1.md") == ("old [[Work/Q1]] #work", 1)
+    assert ix.retarget(plan, home, "Start.md").0 == "---\naliases: [Roadmap]\n---\nSee [[Start]] #work/now\n[[Start#Top|top]]\n"
+    assert ix.retarget(deep, home, "Start.md").1 == 0
+}
+
+test "line_at reads one trimmed line" {
+    assert line_at("a\n  b \r\nc", 1) == "b"
+    assert line_at("a\nb", 0) == "a"
+    assert line_at("a", 4) == ""
+}
