@@ -1,0 +1,53 @@
+namespace vault.suggest.tests
+
+priv fn vault_of() -> vault.index.Index {
+    let notes: Vec<vault.index.Note> = [
+        vault.index.Note.new("Home.md", "x"),
+        vault.index.Note.new("work/Plan.md", "---\naliases: [roadmap]\n---\n"),
+        vault.index.Note.new("work/Planting.md", ""),
+        vault.index.Note.new("old/Plan.md", ""),
+        vault.index.Note.new("Airplane.md", ""),
+    ]
+    vault.index.build(move notes, [])
+}
+
+priv fn links(picks: Vec<vault.suggest.Pick>) -> str {
+    let out = ""
+    for p in picks { if !out.is_empty() { out.push(",") }; out.push(p.link) }
+    out
+}
+
+test "only an unfinished link on the caret's line is open" {
+    assert vault.suggest.open_at("see [[Pl", 8) == .Some(6)
+    assert vault.suggest.open_at("[[a]] and", 9) == .None
+    assert vault.suggest.open_at("[[\nnext", 7) == .None
+    assert vault.suggest.open_at("[[a|b", 5) == .None
+    assert vault.suggest.open_at("[not", 4) == .None
+    assert vault.suggest.open_at("[[", 2) == .Some(2)
+}
+
+test "names that start with the text come first, and twins are told apart by folder" {
+    let ix = vault_of()
+    let home = ix.find_path("Home.md") ?? 99
+    let got = links(vault.suggest.notes(ix, "pla", [], home))
+    assert got.ends_with(",Planting,Airplane")
+    assert got.contains("work/Plan") || got.contains("old/Plan")
+    assert links(vault.suggest.notes(ix, "roadm", [], home)) != ""
+    assert links(vault.suggest.notes(ix, "zzz", [], home)) == ""
+}
+
+test "with nothing typed it offers the notes seen last, newest first" {
+    let ix = vault_of()
+    let home = ix.find_path("Home.md") ?? 99
+    let got = vault.suggest.notes(ix, "", ["Airplane.md", "Home.md", "work/Planting.md"], home)
+    assert got[0].name == "Planting" && got[1].name == "Airplane"
+    assert got.len() == 4
+}
+
+test "pictures are offered by file name and an already closed link is replaced whole" {
+    let got = vault.suggest.pictures(["a/sky.png", "moon.jpg"], "sk")
+    assert got.len() == 1 && got[0].link == "sky.png" && got[0].folder == "a"
+    assert vault.suggest.close_of("[[Plan]] x", 4) == (6, true)
+    assert vault.suggest.close_of("[[Pl and [[b]]", 4) == (4, false)
+    assert vault.suggest.close_of("[[Pl", 4) == (4, false)
+}
