@@ -74,6 +74,13 @@ test "task boxes know their place in the note" {
     assert text[found[1]..found[1] + 3] == "[x]"
 }
 
+test "a box with nothing written after it is still a box" {
+    let p = lay("- [ ] \n- [x]\n- [] no\n", 700.0)
+    let found: Vec<u64> = []
+    for t in p.targets { if t is .Task(at) { found.push(at) } }
+    assert found.len() == 2 && found[0] == 2 && found[1] == 9
+}
+
 test "nested lists indent and quotes carry a bar" {
     let p = lay("- a\n  - b\n- c\n\n> q\n", 600.0)
     let xs: Vec<f32> = []

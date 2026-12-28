@@ -822,6 +822,15 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                     let look = Look {}
                     if task_done(f.mark) { look.ink = .Muted }
                     let data = span.slice(batch.text)
+                    // The parser leaves a box with nothing after it as text. It is still a box,
+                    // as templates leave them.
+                    if empty_box(data) && f.mark is .Bullet(x) {
+                        let from = batch.sources[i].start
+                        let at = std.bytes.find_byte(body, from, std.num.min(from + 64, body.len()), '[')
+                        let link = add_target(mut f.page.targets, .Task(base + at))
+                        f.mark = .Task { x, done: data[1] != ' ', link }
+                        continue
+                    }
                     let lead: Vec<Piece> = []
                     let skip: u64 = 0
                     if !f.bars.is_empty() && data.len() > 3 && data[0] == '[' && data[1] == '!' {
@@ -900,6 +909,10 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
         }
     }
     move f.page
+}
+
+priv fn empty_box(data: [u8]) -> bool {
+    data.len() == 3 && data[0] == '[' && data[2] == ']' && (data[1] == ' ' || data[1] == 'x' || data[1] == 'X')
 }
 
 priv fn task_done(m: Mark) -> bool { m is .Task { x: _, done: true, link: _ } }
