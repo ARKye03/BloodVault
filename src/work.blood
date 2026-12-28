@@ -99,6 +99,8 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .Picture(path) => picture(mut s, path, host)
         .Refresh => refresh(mut s)
         .Tick { path, line, text } => tick(mut s, path, line, text)
+        .Today => if clock(mut s) is .Some(now) { s.today(now) }
+        .Insert(path) => if clock(mut s) is .Some(now) { s.insert_template(path, now) }
         .Trash(path) => {
             if vault.disk.trash(s.root, path) is .Some(why) { s.say("Not deleted: $why", true); return }
             s.forget(path)
@@ -181,6 +183,7 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
         }
     }
     let known = s.root == root
+    s.setup = settings(root)
     s.loaded(root, got)
     if !known { remember(root) }
     follow_disk(mut s)
@@ -195,11 +198,26 @@ priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
     }
 }
 
+/// The daily note and template settings Obsidian keeps in the vault. They are only read.
+priv fn settings(root: str) -> vault.daily.Setup needs { std.sys.Fs } {
+    let daily = vault.disk.setting(root, ".obsidian/daily-notes.json")
+    vault.daily.setup(daily, vault.disk.setting(root, ".obsidian/templates.json"))
+}
+
+/// The date and time here.
+priv fn clock(mut s: vault.app.State) -> Option<std.time.DateTime> needs { std.sys.Clock } {
+    let now = std.time.local(std.sys.Clock.wall()) catch {
+        std.sys.IoError { .. } => { s.say("The date of this computer could not be read", true); return .None }
+    }
+    .Some(now)
+}
+
 /// Notices what other programs did to the folder.
 priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     if s.root.is_empty() { return }
     // A folder that cannot be read right now is left as it was.
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
+    s.setup = settings(s.root)
     let same = got.index.len() == s.ix.len() && got.index.folders.len() == s.ix.folders.len() && got.pictures.len() == s.files.len()
     let i: u64 = 0
     while same && i < got.index.len() {
@@ -328,6 +346,11 @@ priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { st
 /// Answers the palette. The time covers matching and ranking every note.
 priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
     let raw: str = s.palette.clone() ?? ""
+    if s.inserting {
+        s.search_ms = .None
+        s.results = vault.daily.hits(s.ix, vault.daily.templates_folder(s.setup, s.ix.folders), raw)
+        return
+    }
     if raw.trim().is_empty() {
         // Nothing asked yet: the notes seen last, newest first.
         let out = vault.search.Results {}

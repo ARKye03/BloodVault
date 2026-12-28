@@ -116,6 +116,10 @@ pub enum Msg {
     TasksShowDone
     TaskTick { at: u64 }
     TaskOpen { at: u64 }
+    /// Today's note.
+    Today
+    /// The list of templates to insert.
+    Templates
     GraphPress { x: f32, y: f32 }
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
@@ -142,6 +146,10 @@ pub enum Job {
     /// Flip the box on `line` of `path`, if it still says `text`.
     Tick { path: str, line: u32, text: str }
     Url { url: str }
+    /// Open or make the note of today. It needs the date.
+    Today
+    /// Put the template at `path` where the caret is. It needs the date and time.
+    Insert { path: str }
     Copy { text: str }
     Paste
     Search
@@ -265,6 +273,10 @@ pub struct State {
     pub graph: Option<vault.graph.Graph> = .None
     /// The list of tasks, while it takes the place of the note.
     pub tasks: Option<vault.tasks.Board> = .None
+    /// Daily note and template settings of the vault.
+    pub setup: vault.daily.Setup = vault.daily.Setup {}
+    /// The palette lists templates to insert instead of notes to open.
+    pub inserting: bool = false
     /// Open while a `[[` link is being typed.
     pub suggest: Option<vault.suggest.Suggest> = .None
     /// Picture files of the vault.
@@ -1155,6 +1167,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.scroll(.Read, by * s.panes().h)
         }
         .Palette => if s.palette is .Some(_) { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
+            s.inserting = false
             s.palette = .Some("")
             s.sel = 0
             s.jobs.push(.Search)
@@ -1233,6 +1246,12 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .TasksShowDone => s.show_done()
         .TaskTick(at) => s.tick_task(at)
         .TaskOpen(at) => { s.open_task(at); s.focus_editor(mut cmds) }
+        .Today => if !s.root.is_empty() && s.dialog is .None {
+            s.autosave()
+            s.palette = .None
+            s.jobs.push(.Today)
+        }
+        .Templates => if s.start_templates() { cmds.focus(query_id()) }
         .GraphPress { x, y } => s.touch_graph(.GraphPress { x, y })
         .GraphMove { x, y } => s.touch_graph(.GraphMove { x, y })
         .GraphRelease { x, y } => s.touch_graph(.GraphRelease { x, y })
@@ -1284,11 +1303,64 @@ priv fn State.pick(mut s: State, at: u64, fresh: bool) {
     if h.note.to_u64() >= s.ix.len() { return }
     let line: Option<u32> = if h.in_text { .Some(h.line) } else { .None }
     let path = s.ix.notes[h.note.to_u64()].path.clone()
+    if s.inserting { s.palette = .None; s.jobs.push(.Insert(path)); return }
     s.open(path, fresh, line, true)
+}
+
+/// Opens the list of templates. Returns whether there was anything to list.
+priv fn State.start_templates(mut s: State) -> bool {
+    if s.tabs.is_empty() || !(s.dialog is .None) { return false }
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return false }
+    let dir = vault.daily.templates_folder(s.setup, s.ix.folders)
+    if vault.daily.hits(s.ix, dir, "").total == 0 {
+        s.say("No templates yet. Put notes in a folder named Templates")
+        return false
+    }
+    s.graph = .None
+    s.tasks = .None
+    s.inserting = true
+    s.palette = .Some("")
+    s.sel = 0
+    s.jobs.push(.Search)
+    true
+}
+
+/// Shows the note of the day `now` falls on, or queues it to be made from its template.
+pub fn State.today(mut s: State, now: std.time.DateTime) {
+    let rel = vault.daily.path(s.setup, s.ix.folders, now) ?? ""
+    if rel.is_empty() {
+        s.say("The daily note settings in .obsidian give no file name BloodVault can use", true)
+        return
+    }
+    s.graph = .None
+    s.tasks = .None
+    if vault.daily.find(s.ix, rel) is .Some(i) {
+        let path = s.ix.notes[i].path.clone()
+        s.open(path, false, .None, true)
+        return
+    }
+    let text = ""
+    if vault.daily.daily_template(s.setup, s.ix) is .Some(i) {
+        let template = s.ix.notes[i].text.replace("\r\n", "\n")
+        text = vault.daily.daily_text(s.setup, template, rel, now)
+    }
+    s.jobs.push(.Create { path: rel, text })
+}
+
+/// Puts the template at `from` where the caret is, with its names filled in.
+pub fn State.insert_template(mut s: State, from: str, now: std.time.DateTime) {
+    if s.tabs.is_empty() { return }
+    let i = vault.daily.find(s.ix, from) ?? return
+    let template = s.ix.notes[i].text.replace("\r\n", "\n")
+    let text = vault.daily.inserted_text(s.setup, template, s.active_path(), now)
+    if s.tabs[s.active].mode == .Read { s.set_mode(.Write) }
+    s.edit(.Insert(text))
+    s.grab = true
 }
 
 /// The note the palette offers to create when nothing matches.
 pub fn State.new_name(s: State) -> Option<str> {
+    if s.inserting { return .None }
     let raw: str = s.palette ?? ""
     let q = raw.trim()
     if q.is_empty() || q.contains("#") || q.contains("\"") { return .None }

@@ -135,6 +135,14 @@ pub fn open(root: str, rel: str) -> Doc needs { std.sys.Fs } fails { std.sys.IoE
     decode(data.view_of())
 }
 
+/// A settings file of the vault, or empty when there is none to read.
+pub fn setting(root: str, rel: str) -> str needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded(locate(root, rel)?, 65536)?
+        std.text.from_utf8_lossy(data.view_of())
+    } catch { std.sys.IoError { .. } => "" }
+}
+
 /// Larger pictures are not shown.
 pub const MAX_PICTURE_BYTES: u64 = 32 * 1024 * 1024
 
