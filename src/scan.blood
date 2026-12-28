@@ -1,0 +1,301 @@
+/// One linear pass over a note for everything the index needs: frontmatter, links and tags.
+/// Fenced blocks and inline code never contribute links or tags.
+namespace vault.scan
+
+/// A `[[target]]` or `[text](target.md)` found in a note.
+@derive(Eq, Show)
+pub struct Link {
+    /// The name as written, without heading, alias or `.md`.
+    pub target: str
+    /// Zero-based line it was found on.
+    pub line: u32
+}
+
+/// One `key: value` of the frontmatter, lists joined with commas.
+@derive(Eq, Show)
+pub struct Field {
+    pub key: str
+    pub value: str
+}
+
+pub struct Facts {
+    pub links: Vec<Link> = []
+    pub tags: Vec<str> = []
+    pub aliases: Vec<str> = []
+}
+
+/// Lowercase text without Latin accents, so `indice` finds `Índice`.
+pub fn fold(s: str) -> str {
+    let data: [u8] = s
+    if std.bytes.find_non_ascii(data, 0, data.len()) == data.len() { return std.text.ascii_lower_str(s) }
+    let low = std.text.lower(s)
+    let out = std.bytes.Bytes.with_capacity(low.len())
+    let i: u64 = 0
+    let n = low.len()
+    while i < n {
+        let b = low.byte(i)
+        if b == 0xC3 && i + 1 < n {
+            let plain = unaccent(low.byte(i + 1))
+            if plain != 0 { out.push_byte(plain) } else { out.push_byte(b); out.push_byte(low.byte(i + 1)) }
+            i += 2
+        } else if (b == 0xCC || (b == 0xCD && i + 1 < n && low.byte(i + 1) < 0xB0)) && i + 1 < n {
+            // Combining marks from decomposed text.
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => low }
+}
+
+/// The ASCII letter for the second byte of a `C3 xx` lowercase letter, or 0.
+priv fn unaccent(b: u8) -> u8 {
+    if b >= 0xA0 && b <= 0xA5 { return 'a' }
+    if b == 0xA7 { return 'c' }
+    if b >= 0xA8 && b <= 0xAB { return 'e' }
+    if b >= 0xAC && b <= 0xAF { return 'i' }
+    if b == 0xB1 { return 'n' }
+    if b >= 0xB2 && b <= 0xB6 { return 'o' }
+    if b >= 0xB9 && b <= 0xBC { return 'u' }
+    if b == 0xBD || b == 0xBF { return 'y' }
+    0
+}
+
+/// Byte offset of the first line after the frontmatter, 0 without one.
+pub fn body_start(text: str) -> u64 {
+    if !text.starts_with("---\n") && !text.starts_with("---\r\n") { return 0 }
+    let n = text.len()
+    let at = std.bytes.find_byte(text, 0, n, '\n') + 1
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let line = std.text.trim_end_view(text[at..end])
+        let next = if end < n { end + 1 } else { n }
+        if line == "---" || line == "..." { return next }
+        at = next
+    }
+    0
+}
+
+priv fn unquote(raw: str) -> str {
+    let t = raw.trim()
+    let n = t.len()
+    if n >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        return t[1..n - 1].clone()
+    }
+    t
+}
+
+/// Basic YAML frontmatter: scalars, `[a, b]` and `- item` lists.
+pub fn fields(text: str) -> Vec<Field> {
+    let out: Vec<Field> = []
+    let stop = body_start(text)
+    if stop == 0 { return out }
+    for raw in text[0..stop].lines() {
+        let line = raw.trim()
+        if line.is_empty() || line == "---" || line == "..." || line.starts_with("#") { continue }
+        if line.starts_with("- ") {
+            let last = out.len()
+            if last == 0 { continue }
+            let item = unquote(line[2..line.len()].clone())
+            if !out[last - 1].value.is_empty() { out[last - 1].value.push(", ") }
+            out[last - 1].value.push(item)
+            continue
+        }
+        let colon = line.find(":") catch { NotFound {} => continue }
+        let value = line[colon + 1..line.len()].trim()
+        if value.starts_with("[") && value.ends_with("]") && value.len() >= 2 {
+            let joined = ""
+            let inner: str = value[1..value.len() - 1].clone()
+            for part in inner.split(",") {
+                let item = unquote(part)
+                if item.is_empty() { continue }
+                if !joined.is_empty() { joined.push(", ") }
+                joined.push(item)
+            }
+            out.push(Field { key: unquote(line[0..colon].clone()), value: joined })
+        } else {
+            out.push(Field { key: unquote(line[0..colon].clone()), value: unquote(value) })
+        }
+    }
+    out
+}
+
+priv fn add_unique(mut into: Vec<str>, item: str) {
+    if item.is_empty() || into.contains(item) { return }
+    into.push(item.clone())
+}
+
+/// Letters, digits, `_`, `-`, `/` and anything beyond ASCII.
+pub fn is_tag_byte(b: u8) -> bool {
+    b >= 128 || std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '/'
+}
+
+/// Length in bytes of the tag whose `#` is at `at`, 0 when there is none.
+pub fn tag_len(text: str, at: u64) -> u64 {
+    if at > 0 {
+        let p = text.byte(at - 1)
+        if !(p == ' ' || p == '\t' || p == '\n' || p == '(' || p == ',' || p == '[' || p == '"') { return 0 }
+    }
+    let i = at + 1
+    let word = false
+    while i < text.len() && is_tag_byte(text.byte(i)) {
+        if !std.text.is_ascii_digit(text.byte(i)) { word = true }
+        i += 1
+    }
+    while i > at + 1 && text.byte(i - 1) == '/' { i -= 1 }
+    if word { i - at } else { 0 }
+}
+
+/// The note named inside `[[...]]`: no alias, no heading, no `.md`.
+pub fn link_target(inner: str) -> str {
+    let cut = inner.len()
+    for i in 0..inner.len() {
+        let b = inner.byte(i)
+        if b == '|' || b == '#' || b == '^' { cut = i; break }
+    }
+    // Inside tables the alias separator is written `\|`.
+    if cut > 0 && cut < inner.len() && inner.byte(cut - 1) == '\\' { cut -= 1 }
+    let name = inner[0..cut].trim()
+    if vault.path.is_markdown(name) { name[0..name.len() - 3].clone() } else { name.clone() }
+}
+
+/// What `[[...]]` shows: its alias, or the text as written.
+pub fn link_label(inner: str) -> str {
+    let bar = inner.find("|") catch { NotFound {} => return inner.trim() }
+    let label = inner[bar + 1..inner.len()].trim()
+    if label.is_empty() { link_target(inner) } else { label }
+}
+
+/// End of the `[[...]]` whose brackets open at `at`: the offset past `]]`, or 0.
+pub fn wikilink_end(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = at + 2
+    while i + 1 < n {
+        let b = text.byte(i)
+        if b == '\n' || b == '[' { return 0 }
+        if b == ']' { return if text.byte(i + 1) == ']' && i > at + 2 { i + 2 } else { 0 } }
+        i += 1
+    }
+    0
+}
+
+/// `%20` style escapes in a Markdown destination.
+pub fn percent_decode(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() && hex(s.byte(i + 1)) < 16 && hex(s.byte(i + 2)) < 16 {
+            out.push(hex(s.byte(i + 1)) * 16 + hex(s.byte(i + 2)))
+            i += 3
+        } else {
+            out.push(s.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8(out) catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn hex(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' }
+    else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
+    else if b >= 'A' && b <= 'F' { b - 'A' + 10 }
+    else { 255 }
+}
+
+/// The note a Markdown destination points at, `.None` for web links and other files.
+pub fn note_dest(dest: str) -> Option<str> {
+    let end = dest.find("#") ?? dest.len()
+    let name = percent_decode(dest[0..end].clone())
+    if name.contains(":") || !vault.path.is_markdown(name) { return .None }
+    let start: u64 = if name.starts_with("./") { 2 } else { 0 }
+    .Some(name[start..name.len() - 3].clone())
+}
+
+/// Offset past a code span opening at `at`, or `at` past its backticks when it never closes on
+/// this line.
+priv fn skip_code(text: str, at: u64, end: u64) -> u64 {
+    let run: u64 = 0
+    while at + run < end && text.byte(at + run) == '`' { run += 1 }
+    let i = at + run
+    while i < end {
+        if text.byte(i) != '`' { i += 1; continue }
+        let k: u64 = 0
+        while i + k < end && text.byte(i + k) == '`' { k += 1 }
+        if k == run { return i + k }
+        i += k
+    }
+    at + run
+}
+
+pub fn facts(text: str) -> Facts {
+    let out = Facts {}
+    for f in fields(text) {
+        let key = std.text.ascii_lower_str(f.key)
+        if key == "tags" || key == "tag" {
+            for part in f.value.replace(",", " ").split(" ") {
+                let t = part.trim()
+                add_unique(mut out.tags, if t.starts_with("#") { t[1..t.len()].clone() } else { t.clone() })
+            }
+        } else if key == "aliases" || key == "alias" {
+            for part in f.value.split(",") { add_unique(mut out.aliases, part.trim()) }
+        }
+    }
+    let n = text.len()
+    let at = body_start(text)
+    let line: u32 = std.bytes.count_byte(text[0..at], '\n').to_u32()
+    let fence: u8 = 0
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let i = at
+        while i < end && text.byte(i) == ' ' { i += 1 }
+        let mark = if i + 2 < end { text.byte(i) } else { 0 }
+        if (mark == '`' || mark == '~') && text.byte(i + 1) == mark && text.byte(i + 2) == mark && (fence == 0 || fence == mark) {
+            fence = if fence == 0 { mark } else { 0 }
+        } else if fence == 0 {
+            scan_line(text, i, end, line, mut out)
+        }
+        at = end + 1
+        line += 1
+    }
+    out
+}
+
+priv fn scan_line(text: str, from: u64, end: u64, line: u32, mut out: Facts) {
+    let i = from
+    loop {
+        i = std.bytes.find_byte3(text, i, end, '[', '#', '`')
+        if i >= end { break }
+        let b = text.byte(i)
+        if b == '`' { i = skip_code(text, i, end); continue }
+        if b == '#' {
+            let k = tag_len(text, i)
+            if k > 1 && i + k <= end {
+                add_unique(mut out.tags, text[i + 1..i + k].clone())
+                i += k
+            } else { i += 1 }
+            continue
+        }
+        if i + 1 < end && text.byte(i + 1) == '[' {
+            let stop = wikilink_end(text, i)
+            if stop > 0 && stop <= end {
+                let target = link_target(text[i + 2..stop - 2].clone())
+                if !target.is_empty() { out.links.push(Link { target, line }) }
+                i = stop
+                continue
+            }
+            i += 2
+            continue
+        }
+        // `[text](dest)`: only destinations that are notes matter here.
+        let close = std.bytes.find(text, i, end, "](")
+        if close < end {
+            let stop = std.bytes.find_byte(text, close + 2, end, ')')
+            if stop < end {
+                if note_dest(text[close + 2..stop].clone()) is .Some(target) { out.links.push(Link { target, line }) }
+            }
+        }
+        i += 1
+    }
+}

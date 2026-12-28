@@ -1,0 +1,91 @@
+namespace vault.scan
+
+priv fn targets(text: str) -> str {
+    let out = ""
+    for l in facts(text).links {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${l.target}@${l.line}")
+    }
+    out
+}
+
+priv fn tags(text: str) -> str { std.text.join(facts(text).tags, " ") }
+
+test "wikilinks keep the note name and the line" {
+    assert targets("a [[Plan]]\n[[b/Note|see]] and [[Idea#Part]]") == "Plan@0 b/Note@1 Idea@1"
+    assert targets("[[Plan.md]] [[Plan^block]]") == "Plan@0 Plan@0"
+    assert targets("| [[Plan\\|x]] |") == "Plan@0"
+    assert targets("![[Embed]]") == "Embed@0"
+}
+
+test "broken or empty wikilinks are text" {
+    assert targets("[[]] [[ ]] [[open\n]] [[a]b]] [x] [[") == ""
+}
+
+test "code never links or tags" {
+    assert targets("`[[no]]` ``[[no]] ` `` [[yes]]") == "yes@0"
+    assert targets("```\n[[no]] #no\n```\n[[yes]]") == "yes@3"
+    assert tags("~~~\n#no\n```\n#no\n~~~\n#yes") == "yes"
+}
+
+test "markdown links to notes count, web links do not" {
+    assert targets("[x](Other%20note.md) [y](https://a.com/b.md) [z](./c.md#h) [w](pic.png)") == "Other note@0 c@0"
+}
+
+test "tags need a letter and a boundary" {
+    assert tags("# Heading\n#one #two/three, #2026 a#no #año-1 (#paren) ##no #end/") == "one two/three año-1 paren end"
+    assert tags("#dup #dup") == "dup"
+    assert tags("https://a.com/#frag") == ""
+}
+
+test "frontmatter tags, aliases and offsets" {
+    let doc = "---\ntitle: \"My note\"\ntags: [alpha, 'beta']\naliases:\n  - First\n  - Second name\n---\nBody #gamma [[X]]\n"
+    let f = facts(doc)
+    assert std.text.join(f.tags, " ") == "alpha beta gamma"
+    assert std.text.join(f.aliases, "|") == "First|Second name"
+    assert f.links.len() == 1 && f.links[0].line == 7
+    assert doc[body_start(doc)..doc.len()] == "Body #gamma [[X]]\n"
+    let kv = fields(doc)
+    assert kv.len() == 3
+    assert kv[0].value == "My note"
+    assert kv[2].value == "First, Second name"
+}
+
+test "text that only looks like frontmatter is body" {
+    assert body_start("---\nnever closed\n") == 0
+    assert body_start("text\n---\na: b\n---\n") == 0
+    assert fields("no front").is_empty()
+    assert body_start("---\r\na: b\r\n---\r\nx") == 16
+}
+
+test "fold drops case and accents" {
+    assert fold("ÍNDICE Año Über çedilla") == "indice ano uber cedilla"
+    assert fold("Plain ASCII") == "plain ascii"
+    assert fold("e\u{301}") == "e"
+    assert fold("日本 Привет") == "日本 привет"
+}
+
+test "labels and decoding" {
+    assert link_label("Plan|the plan") == "the plan"
+    assert link_label("Plan#Part") == "Plan#Part"
+    assert percent_decode("a%20b%C3%B1%zz") == "a bñ%zz"
+}
+
+test "any bytes scan without trapping" {
+    let g: u64 = 88172645463325252
+    let alphabet = "[]#`|\\ \n-a:~ñ("
+    for _round in 0..400 {
+        let s = ""
+        for _i in 0..40 {
+            g = g ^ (g << 13)
+            g = g ^ (g >> 7)
+            g = g ^ (g << 17)
+            let at = std.text.floor_char_boundary(alphabet, g % alphabet.len())
+            let ch = std.text.decode_char(alphabet, at)
+            s.push(alphabet[at..at + ch.len])
+        }
+        let _ = facts(s)
+        let _ = facts("---\n$s\n---\n$s")
+    }
+    assert true
+}
