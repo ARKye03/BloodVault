@@ -533,6 +533,26 @@ pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, 
     if visit { s.visit(path) }
 }
 
+/// The open tabs as text: one per line, its mode and its note. The one in front is in capitals.
+pub fn State.session(s: State) -> str {
+    let out = ""
+    for i in 0..s.tabs.len() {
+        let marks: (str, str) = match s.tabs[i].mode { .Read => ("r", "R"), .Write => ("w", "W"), .Split => ("s", "S") }
+        out.push(if i == s.active { marks.1 } else { marks.0 })
+        out.push("\t${s.tabs[i].path}\n")
+    }
+    out
+}
+
+/// Puts tab `at` in front.
+pub fn State.front(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    s.active = at
+    let path = s.tabs[at].path.clone()
+    s.reveal_in_tree(path)
+    s.visit(path)
+}
+
 /// Opens every folder above `path` so its row can show.
 priv fn State.reveal_in_tree(mut s: State, path: str) {
     let dir = vault.path.folder(path)

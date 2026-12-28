@@ -544,3 +544,26 @@ test "a template goes in at the caret with its names filled in" {
         assert !s.inserting && s.results.total != 1
     }
 }
+
+test "the open tabs come back as they were" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .Open { path: "work/Plan.md", fresh: true, line: .None })
+        send(mut s, .SetMode(.Split))
+        send(mut s, .Open { path: "Zeta.md", fresh: true, line: .None })
+        send(mut s, .Tab(1))
+        let kept = s.session()
+        assert kept == "r\tHome.md\nS\twork/Plan.md\ns\tZeta.md\n"
+        // A note that is gone, a path outside and a broken line are all left out.
+        let again = vault.app.State.new()
+        again.loaded(root, vault.disk.load(root)?)
+        vault.work.restore(mut again, "${kept}r\tGone.md\nr\t../Home.md\nnonsense\n")
+        send(mut again, .Idle)
+        assert again.tabs.len() == 3 && again.active == 1
+        assert on(again) == "work/Plan.md" && again.tabs[1].mode == .Split && again.tabs[0].mode == .Read
+    }
+}

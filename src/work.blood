@@ -40,6 +40,62 @@ priv fn remember(root: str) needs { std.sys.Fs, std.sys.Env } {
     } catch { std.sys.IoError { .. } => {} }
 }
 
+/// Past this many, tabs of the last visit are left closed.
+priv const TABS_KEPT: u64 = 20
+
+/// One file per vault, named after a hash of its folder.
+priv fn session_file(root: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() || root.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "tabs-${std.hash.xxh64(root, 0)}.txt")
+}
+
+/// Writes down the open tabs, so the next visit starts with them. Failing to is no error.
+pub fn keep(root: str, session: str) needs { std.sys.Fs, std.sys.Env } {
+    let file = session_file(root)
+    if file.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(session))?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn kept(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let file = session_file(root)
+    if file.is_empty() { return "" }
+    let data = std.sys.Fs.read_regular_bounded(file, 65536) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+/// Opens the tabs `session` lists. Only notes the vault holds are opened.
+pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
+    let front: u64 = 0
+    for line in session.split("\n") {
+        if s.tabs.len() >= TABS_KEPT { break }
+        if line.len() < 3 || line.byte(1) != '\t' { continue }
+        let path: str = line[2..line.len()].clone()
+        if s.ix.find_path(path) is .None { continue }
+        let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
+        let mark = line.byte(0)
+        let mode: vault.app.Mode = if mark == 'w' || mark == 'W' { .Write } else if mark == 's' || mark == 'S' { .Split } else { .Read }
+        if mark >= 'A' && mark <= 'Z' { front = s.tabs.len() }
+        learn(mut s, path, d.text)
+        s.show(path, d, true, .None, false, .Some(mode))
+    }
+    if s.tabs.is_empty() { return }
+    // A new vault queues its first note. The tabs of last time take its place.
+    let rest: Vec<vault.app.Job> = []
+    let queued = std.mem.replace(mut s.jobs, [])
+    for job in move queued {
+        match move job {
+            .Read { path: _, fresh: _, line: _, visit: _ } => {}
+            other => rest.push(move other)
+        }
+    }
+    s.jobs = move rest
+    s.front(front)
+}
+
 /// Runs every queued job. Returns whether there were any.
 pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
@@ -185,7 +241,10 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
     let known = s.root == root
     s.setup = settings(root)
     s.loaded(root, got)
-    if !known { remember(root) }
+    if !known {
+        remember(root)
+        if s.tabs.is_empty() { restore(mut s, kept(root)) }
+    }
     follow_disk(mut s)
 }
 

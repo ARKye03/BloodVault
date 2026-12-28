@@ -41,6 +41,7 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let grab = false
     let focused = true
     let quiet = vault.app.Quiet {}
+    let session = ""
     let clock = std.time.Timer.start()
     while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
         let host = r.window_handle(.Main)
@@ -64,6 +65,14 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
         }
         // While the graph is settling, every frame moves it on.
         if s.animate() { dirty = true }
+        // The tabs are written down as they change.
+        if !s.loading && !s.root.is_empty() {
+            let now = s.session()
+            if now != session {
+                vault.work.keep(s.root, now)
+                session = now
+            }
+        }
         let ram = (std.perf.rss_bytes() ?? 0) / 1048576
         if ram != s.ram_mb { s.ram_mb = ram; dirty = true }
         // The editor can only take the keyboard once a frame has drawn it.
