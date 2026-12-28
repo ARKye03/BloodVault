@@ -1,7 +1,7 @@
 /// BloodVault: `bloodvault [FOLDER]` opens a window, `bloodvault --bench FOLDER` measures without one.
 namespace vault
 
-priv const VERSION: str = "0.1.1"
+priv const VERSION: str = "0.2.0"
 priv const USAGE: str = "usage: bloodvault [FOLDER]\n       bloodvault --bench FOLDER [QUERY ...]\n       bloodvault --version\n"
 
 @derive(Copy, Eq, Show)
@@ -39,10 +39,16 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let fonts = vault.page.Fonts.new()
     let ready = false
     let grab = false
+    let focused = true
     while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
         let host = r.window_handle(.Main)
         if host == 0 { continue }
         let dirty = false
+        // Coming back to the window: another program may have changed the folder.
+        if r.window(.Main) is .Some(info) && info.focused != focused {
+            focused = info.focused
+            if focused && !s.root.is_empty() { s.jobs.push(.Refresh) }
+        }
         provide { vault.page.Metrics.Host(host) } {
             if !ready {
                 ready = true
@@ -53,6 +59,8 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
             if vault.work.run(mut s, host) { dirty = true }
             if s.sync(mut fonts) { dirty = true }
         }
+        // While the graph is settling, every frame moves it on.
+        if s.animate() { dirty = true }
         let ram = (std.perf.rss_bytes() ?? 0) / 1048576
         if ram != s.ram_mb { s.ram_mb = ram; dirty = true }
         // The editor can only take the keyboard once a frame has drawn it.
