@@ -137,6 +137,8 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('\\'), ctrl, .ToggleSide)
     v.key(.Char('g'), ctrl, .ToggleGraph)
     v.key(.Char('t'), ctrl, .ToggleTasks)
+    v.key(.Char('t'), ui.Mods { cmd: true, shift: true }, .Templates)
+    v.key(.Char('d'), ctrl, .Today)
     v.key(.F(5), none, .Rescan)
     v.key(.F(2), none, .Rename)
     v.key(.F(3), none, .FindNext(false))
@@ -544,7 +546,7 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         icon_button(mut v, "side", "Toggle the sidebar", .Side, s.side_open, .ToggleSide)
         v.spacer("gap", fixed(6.0), fixed(1.0))
         let n = s.tabs.len()
-        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 120.0 - p.info) / n.to_f32(), 200.0) }
+        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 150.0 - p.info) / n.to_f32(), 200.0) }
         for i in 0..n {
             let on = i == s.active
             let base = if on { press(0.0, .Some(rgb(PAGE))) } else { press(0.0) }
@@ -566,6 +568,7 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
+        icon_button(mut v, "today", "Today's note (Ctrl+D)", .Calendar, false, .Today)
         icon_button(mut v, "tasks", "Tasks (Ctrl+T)", .Tasks, s.tasks is .Some(_), .ToggleTasks)
         icon_button(mut v, "graph", "Graph (Ctrl+G)", .Graph, s.graph is .Some(_), .ToggleGraph)
         if n > 0 { icon_button(mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
@@ -580,7 +583,7 @@ priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         icon_button(mut v, "back", "Back", .Left, s.past_at > 0, .Back)
         icon_button(mut v, "forward", "Forward", .Right, s.past_at + 1 < s.past.len(), .Forward)
         v.col("path", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            let room = std.num.max(s.panes().body - 360.0, 40.0)
+            let room = std.num.max(s.panes().body - 392.0, 40.0)
             let dir = vault.path.folder(path)
             let x: f32 = 8.0
             if !dir.is_empty() {
@@ -594,6 +597,7 @@ priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         }
         icon_button(mut v, "delete", "Delete note (moves it to .trash)", .Trash, false, .Delete)
         icon_button(mut v, "rename", "Rename or move (F2)", .Pencil, false, .Rename)
+        icon_button(mut v, "template", "Insert template (Ctrl+Shift+T)", .Template, false, .Templates)
         icon_button(mut v, "search", "Find in note (Ctrl+F)", .Search, s.find is .Some(_), .Find)
         v.spacer("gap", fixed(8.0), fixed(1.0))
         let group = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BACK)) })
@@ -1332,7 +1336,7 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         let style = card(mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
             let plain = v.style(ui.Style { overlay: true, bg: .Some(rgb(SURFACE)), color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
-            v.field("query", "Search names, text and #tags", query, ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
+            v.field("query", if s.inserting { "Search templates" } else { "Search names, text and #tags" }, query, ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
             v.on_key(.Down, ui.Mods {}, .Step(1))
             v.on_key(.Up, ui.Mods {}, .Step(-1))
             v.on_key(.PageDown, ui.Mods {}, .Step(8))
@@ -1351,9 +1355,11 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let foot = v.style(ui.Style { overlay: true, bg: .Some(rgb(0x191b1f)) })
             v.row("foot", ui.Box { w: .Fill, h: fixed(32.0), style: foot }) { mut v =>
                 let took = if s.search_ms is .Some(t) && !query.trim().is_empty() { " in ${ms(t)}" } else { "" }
-                let label = if query.trim().is_empty() { "${grouped(s.ix.len())} notes" } else { "${grouped(s.results.total)} matches$took" }
+                let label = if s.inserting { "${grouped(s.results.total)} templates" }
+                    else if query.trim().is_empty() { "${grouped(s.ix.len())} notes" }
+                    else { "${grouped(s.results.total)} matches$took" }
                 put(mut v, label, 18.0, 16.0, 300.0, 12.0, 0, SOFT)
-                let help = "Enter opens, Ctrl+Enter in a new tab"
+                let help = if s.inserting { "Enter inserts it at the cursor" } else { "Enter opens, Ctrl+Enter in a new tab" }
                 let hw = v.measure_text(help, ui.Font.sized(12.0, 0))
                 put(mut v, help, w - 18.0 - hw, 16.0, hw, 12.0, 0, MUTED)
             }

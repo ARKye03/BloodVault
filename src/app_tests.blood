@@ -496,3 +496,51 @@ test "the task list ticks boxes in closed and open notes and jumps to their line
         assert s.tasks is .None
     }
 }
+
+test "today's note is made once, from its template, where the vault says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, ".obsidian/daily-notes.json", "{\"folder\":\"journal\",\"template\":\"Templates/Day\"}")?
+        put(root, "Templates/Day.md", "# {{title}}\r\n\r\n- [ ] plan {{date}}\r\n")?
+        put(root, "Journal/old.md", "before")?
+        let s = start(root)?
+        send(mut s, .Rescan)
+        let day = "${std.time.local(std.sys.Clock.wall())?.date}"
+        send(mut s, .Today)
+        assert on(s) == "Journal/$day.md" && s.tabs[s.active].mode == .Write
+        assert get(root, "Journal/$day.md")? == "# $day\n\n- [ ] plan $day\n"
+        // A second time it is opened, not made again.
+        send(mut s, .Edit(.Insert("mine")))
+        send(mut s, .Save)
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .Today)
+        assert on(s) == "Journal/$day.md" && get(root, "Journal/$day.md")?.starts_with("mine# ")
+    }
+}
+
+test "a template goes in at the caret with its names filled in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        // Nothing to insert yet.
+        send(mut s, .Templates)
+        assert s.palette is .None && s.note.contains("Templates")
+        put(root, "Templates/Meeting.md", "## {{title}} at {{time:[noon]}}\n")?
+        send(mut s, .Refresh)
+        send(mut s, .Templates)
+        assert s.inserting && s.palette is .Some(_) && s.results.total == 1
+        send(mut s, .Query("zzz"))
+        assert s.results.total == 0 && s.new_name() == .None
+        send(mut s, .Query("meet"))
+        send(mut s, .PickHere(false))
+        assert s.palette is .None && s.tabs[s.active].mode == .Write
+        assert s.tabs[s.active].buf.text.starts_with("## Notes at noon\nSome text about ferns.")
+        send(mut s, .Palette)
+        assert !s.inserting && s.results.total != 1
+    }
+}
