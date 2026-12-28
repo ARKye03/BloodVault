@@ -116,8 +116,9 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
             return
         }
     }
+    let known = s.root == root
     s.loaded(root, got)
-    remember(root)
+    if !known { remember(root) }
     // Open notes nobody has touched follow the disk. Edited ones keep their text.
     for i in 0..s.tabs.len() {
         if s.tabs[i].dirty { continue }

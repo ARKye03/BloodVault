@@ -94,7 +94,7 @@ pub fn folder(rel: str) -> str {
 
 /// Folders the index never enters.
 pub fn is_ignored_dir(name: str) -> bool {
-    name.starts_with(".") || name == "node_modules" || name == "target" || name == "$$RECYCLE.BIN"
+    name.starts_with(".") || name == "node_modules" || name == "$$RECYCLE.BIN"
 }
 
 /// Links the app may hand to the system browser. Everything else stays text.
