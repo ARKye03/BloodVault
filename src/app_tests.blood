@@ -438,3 +438,27 @@ test "typing [[ offers notes, and taking one closes the link" {
         assert s.suggest is .None
     }
 }
+
+test "text picked in the reading view can be copied, and goes away with the text" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path())?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        assert s.tabs[s.active].mode == .Read && s.picked_text() == ""
+        send(mut s, .ReadAll)
+        assert s.picked_text().starts_with("Some text about ferns.\n\nMore ferns")
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut s, .ReadCopy, mut cmds)
+        assert s.jobs.len() == 1 && s.jobs[0] == .Copy(s.picked_text())
+        s.jobs.clear()
+        // Escape lets go of it.
+        send(mut s, .Escape)
+        assert s.picked_text() == ""
+        send(mut s, .ReadAll)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("x")))
+        send(mut s, .SetMode(.Read))
+        assert s.picked_text() == ""
+    }
+}

@@ -144,6 +144,10 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .NextTab(true))
     v.key(.Left, alt, .Back)
     v.key(.Right, alt, .Forward)
+    if !s.tabs.is_empty() && s.tabs[s.active].mode != .Write && s.palette is .None && s.dialog is .None {
+        v.key(.Char('c'), ctrl, .ReadCopy)
+        v.key(.Char('a'), ctrl, .ReadAll)
+    }
     if s.tabs.is_empty() || s.tabs[s.active].mode != .Read || s.palette is .Some(_) || !(s.dialog is .None) { return }
     v.key(.PageDown, none, .ReadKey(0.9))
     v.key(.PageUp, none, .ReadKey(-0.9))
@@ -565,7 +569,21 @@ priv fn preview(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f3
         }
         track(mut v, "bar", .Read, y, s.tabs[i].read_h(), h)
     }
-    wheel(mut v, .Read)
+    let picking = s.tabs[i].picking
+    v.on_input { move e => reading(move e, left, y, h, picking) }
+}
+
+/// The mouse over the reading view: the wheel scrolls, a drag picks text.
+priv fn reading(move e: ui.InputEvent, left: f32, scrolled: f32, h: f32, picking: bool) -> ui.Reply<vault.app.Msg> {
+    let x = e.x - left
+    let y = e.y + scrolled - vault.app.PAD_TOP
+    match e.kind {
+        .Down { button: .Left, clicks } => .Send(.ReadPress { x, y, clicks, extend: e.mods.shift })
+        .Move => if picking { .Send(.ReadDrag { x, y, past: if e.y < 0.0 { e.y } else if e.y > h { e.y - h } else { 0.0 } }) } else { .Pass }
+        .Up(_) | .Cancel => .Send(.ReadRelease)
+        .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Read, by: dy })
+        _ => .Pass
+    }
 }
 
 priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k: u64, left: f32) {
@@ -594,6 +612,8 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
         for g in l.segs {
             if g.look.chip { fill(mut v, x + g.x - 4.0, g.y - 1.0, g.w + 8.0, g.look.size * 1.4, rgb(RAISED), 4.0) }
         }
+        let (a, z) = s.tabs[tab].picked_range()
+        if z > a { page_picked(mut v, l, x, a, z) }
         if s.find is .Some(f) && s.tabs[tab].mode == .Read { page_hits(f, mut v, l, x) }
         for g in l.segs {
             let color = rgb(ink_of(g.look.ink))
@@ -646,6 +666,22 @@ priv fn marker(mut v: ui.View<vault.app.Msg>, l: vault.page.Line, left: f32) {
                 let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(PAGE), radius: 4.0, border_w: 1.5, border_color: rgb(0x5a5f69) })
             }
         }
+    }
+}
+
+/// Shades the part of this line between offsets `a` and `z`.
+priv fn page_picked(mut v: ui.View<vault.app.Msg>, l: vault.page.Line, x: f32, a: u64, z: u64) {
+    for i in 0..l.segs.len() {
+        let len = l.segs[i].text.len()
+        let at = l.segs[i].at
+        if z <= at || a > at + len { continue }
+        let from = if a > at { a - at } else { 0 }
+        let to = std.num.min(z - at, len)
+        let x0 = l.segs[i].xs[from]
+        let x1 = l.segs[i].xs[to]
+        // Carry on over the space before the next run of the same row.
+        if z > at + len && i + 1 < l.segs.len() && l.segs[i + 1].x > l.segs[i].x { x1 = l.segs[i + 1].x - l.segs[i].x }
+        if x1 > x0 { fill(mut v, x + l.segs[i].x + x0, l.segs[i].y - 2.0, x1 - x0, l.segs[i].look.size * 1.5, tint(RED, 0.34)) }
     }
 }
 

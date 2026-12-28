@@ -305,3 +305,33 @@ test "the list under [[ takes the keyboard and the mouse" {
         assert d.s.tabs[0].buf.text.ends_with("]]!")
     }
 }
+
+test "dragging over the reading view picks text" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        let k: u64 = 0
+        for i in 0..d.s.tabs[0].page.lines.len() {
+            if !d.s.tabs[0].page.lines[i].segs.is_empty() && d.s.tabs[0].page.lines[i].segs[0].text.starts_with("Go") { k = i }
+        }
+        let p = d.s.panes()
+        let (left, _w) = vault.app.column(p.read)
+        let x = p.side + left
+        let y = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + d.s.tabs[0].page.lines[k].y + 12.0
+        d.w.input_with(mut d.s, .Move { x: x + 1.0, y }, paint, on)
+        d.w.input_with(mut d.s, .Down { x: x + 1.0, y }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Move { x: x + 500.0, y }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Up { x: x + 500.0, y }, paint, on)
+        settle(mut d)
+        assert d.s.picked_text() == "Go to Plan."
+        assert d.s.active_path() == "Home.md" && !d.s.tabs[0].picking
+        // A plain click lets go, and Ctrl+A takes the whole note.
+        click(mut d, x + 40.0, y)
+        assert d.s.picked_text() == ""
+        press(mut d, .Char('a'), CTRL)
+        assert d.s.picked_text().contains("- [ ] one task")
+    }
+}

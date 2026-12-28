@@ -88,6 +88,13 @@ pub enum Msg {
     /// Move in, or take from, the list under `[[`.
     SuggestStep { by: i64 }
     SuggestPick { at: u64 }
+    /// Picking text in the reading view, at a point of the page.
+    ReadPress { x: f32, y: f32, clicks: u32, extend: bool }
+    /// `past` is how far above or below the pane the pointer is.
+    ReadDrag { x: f32, y: f32, past: f32 }
+    ReadRelease
+    ReadCopy
+    ReadAll
     Pick { at: u64, fresh: bool }
     PickHere { fresh: bool }
     Escape
@@ -165,6 +172,8 @@ pub struct Find {
     priv key: Stamp = Stamp {}
 }
 
+pub fn nothing() -> (u64, u64) { (0, 0) }
+
 pub struct Tab {
     pub path: str
     pub buf: vault.edit.Buffer
@@ -179,6 +188,9 @@ pub struct Tab {
     pub mode: Mode = .Read
     pub edit_y: f32 = 0.0
     pub read_y: f32 = 0.0
+    /// Text picked in the reading view, from where the drag began to where it is, in `page.text`.
+    pub picked: (u64, u64) = nothing()
+    pub picking: bool = false
     pub rows: Vec<vault.edit.Row> = []
     /// Whether each source line is inside a code fence or the frontmatter.
     pub fenced: Vec<bool> = []
@@ -707,6 +719,45 @@ priv fn State.resuggest(mut s: State) {
     if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
 }
 
+/// The picked range of the reading view, in order.
+pub fn Tab.picked_range(t: Tab) -> (u64, u64) {
+    (std.num.min(t.picked.0, t.picked.1), std.num.max(t.picked.0, t.picked.1))
+}
+
+priv fn State.read_press(mut s: State, x: f32, y: f32, clicks: u32, extend: bool) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let at = vault.select.offset_at(s.tabs[i].page, x, y)
+    s.tabs[i].picking = clicks < 2
+    if clicks == 2 { s.tabs[i].picked = vault.select.word(s.tabs[i].page, at) }
+    else if clicks >= 3 { s.tabs[i].picked = vault.select.block(s.tabs[i].page, at) }
+    else if extend { s.tabs[i].picked = (s.tabs[i].picked.0, at) }
+    else { s.tabs[i].picked = (at, at) }
+    // One selection at a time: Ctrl+C has to mean one thing.
+    let caret = s.tabs[i].buf.caret
+    s.tabs[i].buf.place(caret, false)
+}
+
+priv fn State.read_drag(mut s: State, x: f32, y: f32, past: f32) {
+    if s.tabs.is_empty() || !s.tabs[s.active].picking { return }
+    let i = s.active
+    let at = vault.select.offset_at(s.tabs[i].page, x, y)
+    s.tabs[i].picked = (s.tabs[i].picked.0, at)
+    if past != 0.0 { s.scroll(.Read, std.num.max(std.num.min(past, 60.0), -60.0)) }
+}
+
+/// What is picked in the reading view, as it would be pasted.
+pub fn State.picked_text(s: State) -> str {
+    if s.tabs.is_empty() { return "" }
+    let (a, z) = s.tabs[s.active].picked_range()
+    if a == z { "" } else { vault.select.plain(s.tabs[s.active].page, a, z) }
+}
+
+priv fn State.copy_picked(mut s: State) {
+    let text = s.picked_text()
+    if !text.is_empty() { s.jobs.push(.Copy(move text)) }
+}
+
 /// Writes offer `at` over what was typed and closes the link.
 priv fn State.accept(mut s: State, at: u64) {
     let open = std.mem.replace(mut s.suggest, .None)
@@ -767,8 +818,9 @@ priv fn State.edit(mut s: State, move op: Op) {
             s.tabs[i].rows = move rows
         }
         .All => { s.tabs[i].buf.select_all(); s.reveal = false }
-        .Copy => if s.tabs[i].buf.has_selection() { s.jobs.push(.Copy(s.tabs[i].buf.selected())) }
+        .Copy => if s.tabs[i].buf.has_selection() { s.jobs.push(.Copy(s.tabs[i].buf.selected())) } else { s.copy_picked() }
         .Press { x, y, clicks, extend } => {
+            s.tabs[i].picked = (0, 0)
             let at = s.tabs[i].offset_at(x, y, cell)
             if clicks == 2 { s.tabs[i].buf.select_word(at) }
             else if clicks >= 3 { s.tabs[i].buf.select_line(at) }
@@ -849,6 +901,11 @@ priv fn State.leave_overlay(mut s: State) -> bool {
     if s.palette is .Some(_) { s.palette = .None; return true }
     if s.find is .Some(_) { s.find = .None; return true }
     if s.graph is .Some(_) { s.graph = .None; return true }
+    if !s.tabs.is_empty() && !s.picked_text().is_empty() {
+        let i = s.active
+        s.tabs[i].picked = (0, 0)
+        return true
+    }
     false
 }
 
@@ -964,6 +1021,11 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .SuggestPick(at) => { s.accept(at); s.focus_editor(mut cmds) }
+        .ReadPress { x, y, clicks, extend } => s.read_press(x, y, clicks, extend)
+        .ReadDrag { x, y, past } => s.read_drag(x, y, past)
+        .ReadRelease => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picking = false }
+        .ReadCopy => s.copy_picked()
+        .ReadAll => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picked = (0, s.tabs[i].page.text.len()) }
         .PickHere(fresh) => if s.results.hits.is_empty() {
             if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
         } else { s.pick(s.sel, fresh) }
@@ -971,7 +1033,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Find => if !s.tabs.is_empty() && s.dialog is .None {
             if s.find is .None {
                 let i = s.active
-                let start = if s.tabs[i].buf.has_selection() && s.tabs[i].mode != .Read { s.tabs[i].buf.selected() } else { "" }
+                let start = if s.tabs[i].buf.has_selection() && s.tabs[i].mode != .Read { s.tabs[i].buf.selected() } else { s.picked_text() }
                 s.find = .Some(Find { text: if start.contains("\n") { "" } else { start } })
             }
             cmds.focus(find_id())
@@ -1237,6 +1299,8 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
             let folder = vault.path.folder(s.tabs[i].path)
             let page = vault.page.build_with(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
             s.tabs[i].words = count_words(page.text)
+            // Offsets into the old page mean nothing in a new one.
+            if page.text != s.tabs[i].page.text { s.tabs[i].picked = (0, 0); s.tabs[i].picking = false }
             s.tabs[i].page = move page
             s.tabs[i].page_key = key
             s.want_pictures(i)
