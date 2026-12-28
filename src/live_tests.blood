@@ -1,0 +1,91 @@
+namespace vault.live.tests
+
+priv struct Note { text: str, page: vault.page.Page, live: vault.live.Live, fenced: Vec<bool> }
+
+/// Lays `text` out with the caret at `at`, on the fixed grid of the tests.
+priv fn lay(text: str, at: u64) -> Note {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        let page = vault.page.build(text, 600.0, mut fonts, { _ => true })
+        let fenced = vault.app.fences(text)
+        let grid = vault.edit.wrap(text, 80)
+        let live = vault.live.layout(text, page, grid, fenced, at, at, 600.0, mut fonts)
+        Note { text: text.clone(), page: move page, live: move live, fenced: move fenced }
+    }
+}
+
+priv fn source(n: Note) -> str { n.text[n.live.from..n.live.to].clone() }
+
+/// Every formatted run still drawn, in order.
+priv fn shown(n: Note) -> str {
+    let out = ""
+    for k in 0..n.page.lines.len() {
+        if k >= n.live.head && k < n.live.tail { continue }
+        for g in n.page.lines[k].segs { out.push("<"); out.push(g.text); out.push(">") }
+    }
+    out
+}
+
+priv const NOTE: str = "# Title\n\nSome **bold** words.\n\n- one\n- two\n\n```\ncode\n```\n\nlast [[Target|shown]] end\n"
+
+priv fn find(text: str, needle: str) -> u64 { std.bytes.find(text, 0, text.len(), needle) }
+
+test "only the block under the caret is Markdown" {
+    let n = lay(NOTE, find(NOTE, "words"))
+    assert source(n) == "Some **bold** words."
+    assert shown(n).starts_with("<Title><one><two><code>")
+    assert !shown(n).contains("bold")
+    let item = lay(NOTE, find(NOTE, "two"))
+    assert source(item) == "- two"
+    assert shown(item).contains("<one><code>")
+}
+
+test "a fenced block opens whole and a blank line stands alone" {
+    let n = lay(NOTE, find(NOTE, "code"))
+    assert source(n) == "```\ncode\n```"
+    assert n.live.rows.len() == 3
+    assert !shown(n).contains("<code>")
+    let gap = lay(NOTE, 8)
+    assert source(gap) == "" && gap.live.rows.len() == 1
+    assert shown(gap).starts_with("<Title><Some><bold><words.>")
+    let end = lay(NOTE, NOTE.len())
+    assert source(end) == "" && end.live.head == end.page.lines.len()
+}
+
+test "heights add up and the caret is found again" {
+    let at = find(NOTE, "bold")
+    let n = lay(NOTE, at)
+    if n.live.point(at) is .Some((x, y, h)) {
+        // Body text is half its size wide on the grid.
+        assert x == (at - n.live.from).to_f32() * 7.5 && h == 25.0
+        let (back, po) = vault.live.hit(n.text, n.live, n.page, n.fenced, x + 1.0, y + 5.0)
+        assert back == at && po == .None
+    } else { assert false }
+    assert n.live.h > n.page.h - 40.0
+}
+
+test "a click on formatted text lands on the same letter of the source" {
+    let n = lay(NOTE, 0)
+    let seen = false
+    for k in n.live.tail..n.page.lines.len() {
+        for g in n.page.lines[k].segs {
+            if !g.text.starts_with("shown") { continue }
+            let y = n.page.lines[k].y + n.live.dy + 10.0
+            let (at, po) = vault.live.hit(n.text, n.live, n.page, n.fenced, g.x + 1.0, y)
+            assert n.text[at..at + 5] == "shown" && po == .Some(g.at)
+            seen = true
+        }
+    }
+    assert seen
+}
+
+test "long lines wrap and every byte is on one row" {
+    let text = "word ".repeat(60)
+    let n = lay(text, 0)
+    assert n.live.rows.len() > 1
+    let at: u64 = 0
+    for r in n.live.rows { assert r.start == at && r.xs.len() == r.end - r.start + 1; at = r.end }
+    assert at == text.len()
+    let empty = lay("", 0)
+    assert empty.live.rows.len() == 1 && empty.live.h == 25.0
+}

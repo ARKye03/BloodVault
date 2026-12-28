@@ -312,7 +312,9 @@ priv fn center(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             if s.find is .Some(f) { find_bar(f, mut v) }
             let p = s.panes()
             v.row("panes", ui.Box { w: .Fill, h: fixed(p.h) }) { mut v =>
-                if p.edit > 0.0 { editor(s, mut v, p.edit, p.h) }
+                if p.edit > 0.0 {
+                    if s.tabs[s.active].mode == .Write { writer(s, mut v, p.edit, p.h) } else { editor(s, mut v, p.edit, p.h) }
+                }
                 if p.read > 0.0 { preview(s, mut v, p.read, p.h, p.edit > 0.0) }
             }
         }
@@ -564,7 +566,7 @@ priv fn preview(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f3
             while end < n && s.tabs[i].page.lines[end].y + vault.app.PAD_TOP < y + h { end += 1 }
             let top = s.tabs[i].page.lines[first].y + vault.app.PAD_TOP - y
             v.list("lines", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: n }) { mut v =>
-                for k in first..end { page_line(s, mut v, i, k, left) }
+                for k in first..end { page_line(s, mut v, i, k, left, k, .Read) }
             }
         }
         track(mut v, "bar", .Read, y, s.tabs[i].read_h(), h)
@@ -586,10 +588,10 @@ priv fn reading(move e: ui.InputEvent, left: f32, scrolled: f32, h: f32, picking
     }
 }
 
-priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k: u64, left: f32) {
+priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k: u64, left: f32, key: u64, area: vault.app.Area) {
     let l = s.tabs[tab].page.lines[k]
     let x = left + l.x
-    v.stack_ix(k, ui.Box { w: .Fill, h: fixed(l.h) }) { mut v =>
+    v.stack_ix(key, ui.Box { w: .Fill, h: fixed(l.h) }) { mut v =>
         for b in l.bars { fill(mut v, left + b, 0.0, 3.0, l.h, rgb(RED), 0.0) }
         match l.kind {
             .Rule => fill(mut v, x, 0.0, l.w, 1.0, rgb(0x33363d))
@@ -627,20 +629,20 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
         for i in 0..l.segs.len() {
             let look = l.segs[i].look
             if look.link == vault.page.NO_LINK { continue }
-            hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link)
+            hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link, area)
         }
-        if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link) }
+        if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link, area) }
     }
 }
 
 /// An invisible button over link `link` of the page.
-priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: f32, link: u32) {
+priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: f32, link: u32, area: vault.app.Area) {
     v.col_ix(key, ui.Box { w: fixed(x + w), h: fixed(y + h), pad: ui.Insets { left: x, top: y } }) { mut v =>
         let style = v.style(press(4.0))
         v.rect("hit", box_of(w, h, style))
         v.on_click(.Link { at: link, fresh: false })
         v.on_input { move e => match e.kind {
-            .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Read, by: dy })
+            .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area, by: dy })
             .Down { button: .Middle, clicks: _ } => .Send(.Link { at: link, fresh: true })
             .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Link { at: link, fresh: true }) } else { .Pass }
             _ => .Pass
@@ -867,18 +869,31 @@ priv fn suggestions(s: vault.app.State, g: vault.suggest.Suggest, mut v: ui.View
     let i = s.active
     if s.tabs[i].mode == .Read || s.tabs[i].rows.is_empty() || g.path != s.tabs[i].path || g.caret != s.tabs[i].buf.caret { return }
     let p = s.panes()
-    let row = vault.edit.row_of(s.tabs[i].rows, g.caret)
-    let col = vault.edit.cols_between(s.tabs[i].buf.text, s.tabs[i].rows[row].start, std.num.min(g.from, s.tabs[i].rows[row].end)).to_f32()
-    let line = vault.app.PAD_TOP + row.to_f32() * vault.app.ROW_H - s.tabs[i].edit_y
+    // Where the link being typed starts, inside the pane and from the top of the note.
+    let across: f32 = 0.0
+    let down: f32 = 0.0
+    let tall = vault.app.ROW_H
+    if s.tabs[i].mode == .Write {
+        let at = s.tabs[i].live.point(g.from) ?? return
+        across = vault.app.column(p.edit).0 + at.0
+        down = at.1
+        tall = at.2
+    } else {
+        let row = vault.edit.row_of(s.tabs[i].rows, g.caret)
+        let col = vault.edit.cols_between(s.tabs[i].buf.text, s.tabs[i].rows[row].start, std.num.min(g.from, s.tabs[i].rows[row].end)).to_f32()
+        across = vault.app.PAD_X + col * s.cell
+        down = row.to_f32() * vault.app.ROW_H
+    }
+    let line = vault.app.PAD_TOP + down - s.tabs[i].edit_y
     let finding = if s.find is .Some(_) { vault.app.FIND_H } else { 0.0 }
     let top = vault.app.TABS_H + vault.app.BAR_H + finding
     // Scrolled out of sight: no list floating over something else.
-    if line < 0.0 || line > p.h - vault.app.ROW_H { return }
+    if line < 0.0 || line > p.h - tall { return }
     let w: f32 = 360.0
     let row_h: f32 = 30.0
     let h = g.items.len().to_f32() * row_h + 10.0
-    let x = std.num.max(std.num.min(p.side + vault.app.PAD_X + col * s.cell - 12.0, s.w - w - 8.0), p.side + 4.0)
-    let under = top + line + vault.app.ROW_H + 2.0
+    let x = std.num.max(std.num.min(p.side + across - 12.0, s.w - w - 8.0), p.side + 4.0)
+    let under = top + line + tall + 2.0
     let y = if under + h > s.h - vault.app.STATUS_H { std.num.max(top + line - h - 2.0, top) } else { under }
     v.col("suggest", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y, left: x } }) { mut v =>
         let style = card(mut v)
@@ -898,6 +913,128 @@ priv fn suggestions(s: vault.app.State, g: vault.suggest.Suggest, mut v: ui.View
                     }
                 }
                 v.on_click(.SuggestPick(k))
+            }
+        }
+    }
+}
+
+/// The formatted editor: the page, with the block under the caret written out as Markdown.
+priv fn writer(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32) {
+    let i = s.active
+    let y = s.tabs[i].edit_y
+    let head = s.tabs[i].live.head
+    let rows = s.tabs[i].live.rows.len()
+    let pics = s.tabs[i].live.pics.len()
+    let lines = s.tabs[i].page.lines.len()
+    let tail = std.num.min(s.tabs[i].live.tail, lines)
+    let count = head + rows + pics + (lines - tail)
+    let (left, width) = vault.app.column(w)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("editor", ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+        // A draw can run between a key and the new layout.
+        if head <= lines && count > 0 {
+            let from = std.num.max(y - vault.app.PAD_TOP, 0.0)
+            let first: u64 = 0
+            while first + 1 < count && bottom_of(s, i, first) <= from { first += 1 }
+            let end = first
+            let top = bottom_of(s, i, first) - height_of(s, i, first)
+            while end < count && bottom_of(s, i, end) - height_of(s, i, end) + vault.app.PAD_TOP < y + h { end += 1 }
+            v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top: top + vault.app.PAD_TOP - y, sticky: .None, count }) { mut v =>
+                for j in first..end {
+                    if j < head { page_line(s, mut v, i, j, left, j, .Edit) }
+                    else if j < head + rows { source_row(s, mut v, i, j - head, j, left, width) }
+                    else if j < head + rows + pics { page_line(s, mut v, i, s.tabs[i].live.pics[j - head - rows], left, j, .Edit) }
+                    else { page_line(s, mut v, i, tail + j - head - rows - pics, left, j, .Edit) }
+                }
+            }
+        }
+        track(mut v, "bar", .Edit, y, s.tabs[i].edit_h(), h)
+    }
+    let dragging = s.drag
+    let listed = s.suggest is .Some(_)
+    v.on_input { move e => typed(move e, dragging, listed) }
+    v.describe_click_label("Note text")
+}
+
+/// The page line that item `j` of the formatted editor draws, when it is not a row of Markdown.
+priv fn line_of_item(s: vault.app.State, tab: u64, j: u64) -> u64 {
+    let head = s.tabs[tab].live.head
+    let rows = s.tabs[tab].live.rows.len()
+    let pics = s.tabs[tab].live.pics.len()
+    if j < head { j }
+    else if j < head + rows + pics { s.tabs[tab].live.pics[j - head - rows] }
+    else { s.tabs[tab].live.tail + j - head - rows - pics }
+}
+
+priv fn height_of(s: vault.app.State, tab: u64, j: u64) -> f32 {
+    let head = s.tabs[tab].live.head
+    let rows = s.tabs[tab].live.rows.len()
+    if j >= head && j < head + rows { s.tabs[tab].live.rows[j - head].h } else { s.tabs[tab].page.lines[line_of_item(s, tab, j)].h }
+}
+
+/// Where item `j` ends, from the top of the note.
+priv fn bottom_of(s: vault.app.State, tab: u64, j: u64) -> f32 {
+    let head = s.tabs[tab].live.head
+    let rows = s.tabs[tab].live.rows.len()
+    let pics = s.tabs[tab].live.pics.len()
+    if j >= head && j < head + rows { return s.tabs[tab].live.rows[j - head].y + s.tabs[tab].live.rows[j - head].h }
+    let k = line_of_item(s, tab, j)
+    let l = s.tabs[tab].page.lines[k]
+    if j < head { l.y + l.h }
+    else if j >= head + rows + pics { l.y + l.h + s.tabs[tab].live.dy }
+    else {
+        // Pictures stack under the last row.
+        let y: f32 = if rows > 0 { s.tabs[tab].live.rows[rows - 1].y + s.tabs[tab].live.rows[rows - 1].h } else { 0.0 }
+        for p in 0..j - head - rows + 1 { y += s.tabs[tab].page.lines[s.tabs[tab].live.pics[p]].h }
+        y
+    }
+}
+
+/// One row of Markdown inside the formatted editor.
+priv fn source_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, r: u64, key: u64, left: f32, wide: f32) {
+    let row = s.tabs[tab].live.rows[r]
+    v.stack_ix(key, ui.Box { w: .Fill, h: fixed(row.h) }) { mut v =>
+        // A draw can run between a key and the new layout.
+        if row.end <= s.tabs[tab].buf.text.len() && s.tabs[tab].buf.text.is_char_boundary(row.start) && s.tabs[tab].buf.text.is_char_boundary(row.end) {
+            let len = row.end - row.start
+            // Code keeps its backing while it is written.
+            if row.fenced { fill(mut v, left - 12.0, 0.0, wide + 24.0, row.h, rgb(CODE_BACK)) }
+            let (a, z) = s.tabs[tab].buf.selection()
+            if s.find is .Some(f) {
+                for j in 0..f.hits.len() {
+                    if f.hits[j].1 <= row.start { continue }
+                    if f.hits[j].0 >= row.end { break }
+                    let x0 = row.xs[std.num.max(f.hits[j].0, row.start) - row.start]
+                    let x1 = row.xs[std.num.min(f.hits[j].1, row.end) - row.start]
+                    fill(mut v, left + x0, 1.0, x1 - x0, row.h - 2.0, tint(0xe5b838, 0.38), 3.0)
+                }
+            }
+            if z > a && a <= row.end && z > row.start {
+                let x0 = row.xs[std.num.max(a, row.start) - row.start]
+                let x1 = row.xs[std.num.min(z, row.end) - row.start] + (if z > row.end { 7.0 } else { 0.0 })
+                fill(mut v, left + x0, 0.0, x1 - x0, row.h, tint(RED, 0.32), 2.0)
+            }
+            let (from, to) = vault.edit.line_bounds(s.tabs[tab].buf.text, row.start)
+            let font = ui.Font.sized(row.size, row.face)
+            for c in colors(s.tabs[tab].buf.text, from, to, row.fenced) {
+                let at = std.num.max(c.0, row.start)
+                let stop = std.num.min(c.1, row.end)
+                // Word by word, so that kerning cannot drift away from the caret.
+                while at < stop {
+                    let end = at
+                    while end < stop && s.tabs[tab].buf.text.byte(end) != ' ' { end += 1 }
+                    if end > at {
+                        let x0 = row.xs[at - row.start]
+                        let word: str = s.tabs[tab].buf.text[at..end].clone()
+                        let _ = v.paint_text(word, ui.PaintText { at: ui.Rect.new(left + x0, (row.h - row.size * 1.35) / 2.0, row.xs[end - row.start] - x0 + 8.0, row.size * 1.4), color: rgb(ink_of(c.2)), font })
+                    }
+                    at = end + 1
+                }
+            }
+            let caret = s.tabs[tab].buf.caret
+            if s.tabs[tab].live.row_at(caret) == .Some(r) && caret >= row.start {
+                let x = row.xs[std.num.min(caret - row.start, len)]
+                fill(mut v, left + x - 0.5, 3.0, 2.0, row.h - 6.0, rgb(RED), 1.0)
             }
         }
     }

@@ -154,7 +154,7 @@ pub enum Dialog {
 
 /// What a derived view was built from, so it is only rebuilt when that changes.
 @derive(Copy, Eq)
-priv struct Stamp { rev: u64 = 0, with: u64 = 0, w: f32 = 0.0, read: bool = false, pics: u64 = 0 }
+priv struct Stamp { rev: u64 = 0, with: u64 = 0, to: u64 = 0, w: f32 = 0.0, read: bool = false, pics: u64 = 0 }
 
 /// A picture asked for by a note. `slot` stays 0 until it is uploaded, or for good when it
 /// cannot be read.
@@ -191,6 +191,11 @@ pub struct Tab {
     /// Text picked in the reading view, from where the drag began to where it is, in `page.text`.
     pub picked: (u64, u64) = nothing()
     pub picking: bool = false
+    /// The formatted editor, laid out while the note is in Edit mode.
+    pub live: vault.live.Live = vault.live.Live {}
+    priv live_key: Stamp = Stamp {}
+    /// Height in the pane where the next layout should leave the caret.
+    priv pin: Option<f32> = .None
     pub rows: Vec<vault.edit.Row> = []
     /// Whether each source line is inside a code fence or the frontmatter.
     pub fenced: Vec<bool> = []
@@ -347,7 +352,20 @@ pub fn column(w: f32) -> (f32, f32) {
     (std.num.max((w - width) / 2.0, 0.0).floor(), width)
 }
 
-pub fn Tab.edit_h(t: Tab) -> f32 { t.rows.len().to_f32() * ROW_H + PAD_TOP + PAD_END }
+pub fn Tab.edit_h(t: Tab) -> f32 {
+    (if t.mode == .Write { t.live.h } else { t.rows.len().to_f32() * ROW_H }) + PAD_TOP + PAD_END
+}
+
+/// The height of offset `at` in the editor.
+priv fn Tab.top_of(t: Tab, at: u64) -> f32 {
+    if t.mode == .Write { t.live.y_of(t.page, at) } else { vault.edit.row_of(t.rows, at).to_f32() * ROW_H }
+}
+
+/// How tall the row holding offset `at` is.
+priv fn Tab.row_h(t: Tab, at: u64) -> f32 {
+    if t.mode == .Write && t.live.point(at) is .Some((_x, _y, h)) { return h }
+    ROW_H
+}
 pub fn Tab.read_h(t: Tab) -> f32 { t.page.h + PAD_TOP + PAD_END }
 
 pub fn State.tree_view_h(s: State) -> f32 {
@@ -670,7 +688,7 @@ priv fn Tab.rewrap(mut t: Tab, cols: u64) {
     t.rows_key = key
 }
 
-priv fn fences(text: str) -> Vec<bool> {
+pub fn fences(text: str) -> Vec<bool> {
     let out: Vec<bool> = []
     let head = vault.scan.body_start(text)
     let at: u64 = 0
@@ -717,6 +735,36 @@ priv fn State.resuggest(mut s: State) {
         vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
     }
     if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
+}
+
+/// A point of the editor pane, as the formatted editor counts it.
+priv fn State.live_hit(s: State, x: f32, y: f32) -> (u64, Option<u64>) {
+    let i = s.active
+    let (left, _w) = column(s.panes().edit)
+    vault.live.hit(s.tabs[i].buf.text, s.tabs[i].live, s.tabs[i].page, s.tabs[i].fenced, x - left, y + s.tabs[i].edit_y - PAD_TOP)
+}
+
+/// A press in the formatted editor. The layout holds still until the button is let go, so what
+/// is under the pointer does not move while dragging.
+priv fn State.live_press(mut s: State, x: f32, y: f32, clicks: u32, extend: bool) {
+    let i = s.active
+    let (at, shown) = s.live_hit(x, y)
+    if clicks == 2 { s.tabs[i].buf.select_word(at) }
+    else if clicks >= 3 { s.tabs[i].buf.select_line(at) }
+    else { s.tabs[i].buf.place(at, extend); s.drag = true }
+    s.tabs[i].picked = if shown is .Some(po) && clicks < 2 { (po, po) } else { (0, 0) }
+    // Formatted text turns into Markdown: keep the clicked line where the pointer is.
+    s.tabs[i].pin = if shown is .Some(_) { .Some(y) } else { .None }
+    s.reveal = false
+}
+
+priv fn State.live_drag(mut s: State, x: f32, y: f32) {
+    let i = s.active
+    let (at, shown) = s.live_hit(x, y)
+    s.tabs[i].buf.place(at, true)
+    if shown is .Some(po) && s.tabs[i].picked.1 != 0 { s.tabs[i].picked = (s.tabs[i].picked.0, po) }
+    s.tabs[i].pin = .None
+    s.reveal = false
 }
 
 /// The picked range of the reading view, in order.
@@ -813,13 +861,19 @@ priv fn State.edit(mut s: State, move op: Op) {
     match move op {
         .Go { motion, extend } => {
             let m: vault.edit.Motion = match motion { .Page(r) => .Page(r * page_rows), _ => motion }
-            let rows = std.mem.replace(mut s.tabs[i].rows, [])
-            s.tabs[i].buf.move_caret(m, extend, rows)
-            s.tabs[i].rows = move rows
+            if s.tabs[i].mode == .Write && s.tabs[i].live_key.rev == s.tabs[i].buf.rev + 1 {
+                let rows = std.mem.replace(mut s.tabs[i].live.nav, [])
+                s.tabs[i].buf.move_caret(m, extend, rows)
+                s.tabs[i].live.nav = move rows
+            } else {
+                let rows = std.mem.replace(mut s.tabs[i].rows, [])
+                s.tabs[i].buf.move_caret(m, extend, rows)
+                s.tabs[i].rows = move rows
+            }
         }
         .All => { s.tabs[i].buf.select_all(); s.reveal = false }
         .Copy => if s.tabs[i].buf.has_selection() { s.jobs.push(.Copy(s.tabs[i].buf.selected())) } else { s.copy_picked() }
-        .Press { x, y, clicks, extend } => {
+        .Press { x, y, clicks, extend } => if s.tabs[i].mode == .Write { s.live_press(x, y, clicks, extend) } else {
             s.tabs[i].picked = (0, 0)
             let at = s.tabs[i].offset_at(x, y, cell)
             if clicks == 2 { s.tabs[i].buf.select_word(at) }
@@ -828,10 +882,12 @@ priv fn State.edit(mut s: State, move op: Op) {
             s.reveal = false
         }
         .Drag { x, y } => if s.drag {
-            let at = s.tabs[i].offset_at(x, y, cell)
-            s.tabs[i].buf.place(at, true)
+            if s.tabs[i].mode == .Write { s.live_drag(x, y) } else {
+                let at = s.tabs[i].offset_at(x, y, cell)
+                s.tabs[i].buf.place(at, true)
+            }
         }
-        .Release => { s.drag = false; s.reveal = false }
+        .Release => { s.drag = false; s.reveal = false; if s.tabs[i].mode == .Write { s.tabs[i].picked = (0, 0) } }
         .Insert(text) => s.tabs[i].buf.insert(text.replace("\r\n", "\n"))
         .Newline => s.tabs[i].buf.newline()
         .Backspace(word) => s.tabs[i].buf.backspace(word)
@@ -920,6 +976,13 @@ priv fn State.set_mode(mut s: State, mode: Mode) {
             let k = s.tabs[i].page.line_at(s.tabs[i].read_y)
             s.tabs[i].page.lines[k].src
         }
+    } else if was == .Write && !s.tabs[i].page.lines.is_empty() {
+        let y = std.num.max(s.tabs[i].edit_y - PAD_TOP, 0.0)
+        let n = s.tabs[i].live.rows.len()
+        // Below the Markdown the page sits `dy` lower than it does when read.
+        let under = n > 0 && y >= s.tabs[i].live.rows[n - 1].y
+        let k = s.tabs[i].page.line_at(if under { std.num.max(y - s.tabs[i].live.dy, 0.0) } else { y })
+        s.tabs[i].page.lines[k].src
     } else if s.tabs[i].rows.is_empty() { 0 } else {
         let k = std.num.min((s.tabs[i].edit_y / ROW_H).to_u64(), s.tabs[i].rows.len() - 1)
         s.tabs[i].rows[k].start
@@ -949,7 +1012,11 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenVault(root) => { s.loading = true; s.jobs.push(.Load(root)) }
         .Rescan => if !s.root.is_empty() { s.loading = true; s.jobs.push(.Load(s.root.clone())) }
         .Open { path, fresh, line } => s.open(path, fresh, line, true)
-        .Link { at, fresh } => s.follow(at, fresh)
+        .Link { at, fresh } => {
+            s.follow(at, fresh)
+            // Ticking a task from the editor leaves the keyboard there.
+            if !s.tabs.is_empty() && s.tabs[s.active].mode == .Write { s.focus_editor(mut cmds) }
+        }
         .Tab(at) => if at < s.tabs.len() {
             s.autosave()
             s.graph = .None
@@ -1291,8 +1358,10 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     let cols = cols_for(s)
     let moved = false
     if p.edit > 0.0 { s.tabs[i].rewrap(cols) }
-    if p.read > 0.0 {
-        let (_x, w) = column(p.read)
+    let formatted = s.tabs[i].mode == .Write
+    let rebuilt = false
+    if p.read > 0.0 || formatted {
+        let (_x, w) = column(if formatted { p.edit } else { p.read })
         let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: s.ix_rev, w, pics: s.pic_rev }
         if s.tabs[i].page_key != key {
             let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
@@ -1305,24 +1374,44 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
             s.tabs[i].page_key = key
             s.want_pictures(i)
             moved = true
+            rebuilt = true
+        }
+    }
+    if formatted && !s.drag {
+        let (_x, w) = column(p.edit)
+        let (a, z) = s.tabs[i].buf.selection()
+        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: a, to: z, w, pics: s.pic_rev }
+        if rebuilt || s.tabs[i].live_key != key {
+            let live = vault.live.layout(s.tabs[i].buf.text, s.tabs[i].page, s.tabs[i].rows, s.tabs[i].fenced, a, z, w, mut fonts)
+            s.tabs[i].live = move live
+            s.tabs[i].live_key = key
+            moved = true
+        }
+        if s.tabs[i].pin is .Some(y) {
+            s.tabs[i].pin = .None
+            let caret = s.tabs[i].buf.caret
+            let top = s.tabs[i].top_of(caret) + s.tabs[i].row_h(caret) / 2.0 + PAD_TOP
+            s.tabs[i].edit_y = clamp(top - y, s.tabs[i].edit_h() - p.h)
+            moved = true
         }
     }
     s.refind()
     if s.tabs[i].jump is .Some(at) {
         s.tabs[i].jump = .None
         if p.edit > 0.0 {
-            let r = vault.edit.row_of(s.tabs[i].rows, at)
-            s.tabs[i].edit_y = clamp(r.to_f32() * ROW_H, s.tabs[i].edit_h() - p.h)
+            s.tabs[i].edit_y = clamp(s.tabs[i].top_of(at), s.tabs[i].edit_h() - p.h)
             moved = true
         }
         if p.read > 0.0 { s.tabs[i].read_y = clamp(s.tabs[i].page.y_of(at) - 24.0, s.tabs[i].read_h() - p.h) }
         s.reveal = false
     }
     if s.reveal && p.edit > 0.0 {
-        let top = vault.edit.row_of(s.tabs[i].rows, s.tabs[i].buf.caret).to_f32() * ROW_H + PAD_TOP
+        let caret = s.tabs[i].buf.caret
+        let top = s.tabs[i].top_of(caret) + PAD_TOP
+        let tall = s.tabs[i].row_h(caret)
         let y = s.tabs[i].edit_y
         if top < y + ROW_H { y = top - ROW_H }
-        if top + ROW_H * 2.0 > y + p.h { y = top + ROW_H * 2.0 - p.h }
+        if top + tall + ROW_H > y + p.h { y = top + tall + ROW_H - p.h }
         if y != s.tabs[i].edit_y { s.tabs[i].edit_y = y; moved = true }
     }
     s.reveal = false

@@ -295,10 +295,13 @@ test "the list under [[ takes the keyboard and the mouse" {
         assert d.s.tabs[0].buf.text.ends_with("[[$second]]") && d.s.suggest is .None
         // The same list with the mouse: the first row under the caret.
         write(mut d, "\n[[")
-        let row = vault.edit.row_of(d.s.tabs[0].rows, d.s.tabs[0].buf.caret)
         let first = if d.s.suggest is .Some(g) { g.items[0].link.clone() } else { "" }
-        let under = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + (row + 1).to_f32() * vault.app.ROW_H
-        click(mut d, d.s.panes().side + vault.app.PAD_X + 80.0, under + 2.0 + 5.0 + 15.0)
+        let under: f32 = 0.0
+        if d.s.tabs[0].live.point(d.s.tabs[0].buf.caret) is .Some((_x, y, h)) {
+            under = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + y + h - d.s.tabs[0].edit_y
+        }
+        let (left, _w) = vault.app.column(d.s.panes().edit)
+        click(mut d, d.s.panes().side + left + 80.0, under + 2.0 + 5.0 + 15.0)
         assert d.s.tabs[0].buf.text.ends_with("[[$first]]")
         // The editor still has the keyboard.
         write(mut d, "!")
@@ -333,5 +336,46 @@ test "dragging over the reading view picks text" {
         assert d.s.picked_text() == ""
         press(mut d, .Char('a'), CTRL)
         assert d.s.picked_text().contains("- [ ] one task")
+    }
+}
+
+test "the editor shows the note formatted and opens the block that is clicked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        click(mut d, 914.0, 60.0)
+        assert d.s.tabs[0].mode == .Write
+        // The caret starts on the first line: only that one is Markdown.
+        assert d.s.tabs[0].live.from == 0 && d.s.tabs[0].live.rows.len() == 1
+        // Click on the word "to" of the second paragraph.
+        let k: u64 = 0
+        for i in d.s.tabs[0].live.tail..d.s.tabs[0].page.lines.len() {
+            if !d.s.tabs[0].page.lines[i].segs.is_empty() && d.s.tabs[0].page.lines[i].segs[0].text.starts_with("Go") { k = i }
+        }
+        let (left, _w) = vault.app.column(d.s.panes().edit)
+        let x = d.s.panes().side + left + d.s.tabs[0].page.lines[k].segs[0].x + 3.2 * 7.5
+        let y = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + d.s.tabs[0].page.lines[k].y + d.s.tabs[0].live.dy + 12.0
+        click(mut d, x, y)
+        let caret = d.s.tabs[0].buf.caret
+        assert d.s.tabs[0].buf.text[caret..caret + 2] == "to"
+        assert d.s.tabs[0].buf.text[d.s.tabs[0].live.from..d.s.tabs[0].live.to] == "Go to [[Plan]]."
+        write(mut d, "back ")
+        assert d.s.tabs[0].buf.text.contains("Go back to [[Plan]].")
+        // Up leaves the block for the line above, which opens in turn.
+        press(mut d, .Up)
+        press(mut d, .Up)
+        assert d.s.tabs[0].live.from < caret - 3 && d.s.tabs[0].buf.caret < caret - 3
+        // Dragging from one block to another selects the source between them.
+        let top = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP
+        d.w.input_with(mut d.s, .Move { x: d.s.panes().side + left + 1.0, y: top + 12.0 }, paint, on)
+        d.w.input_with(mut d.s, .Down { x: d.s.panes().side + left + 1.0, y: top + 12.0 }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Move { x: d.s.panes().side + left + 600.0, y: 700.0 }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Up { x: d.s.panes().side + left + 600.0, y: 700.0 }, paint, on)
+        settle(mut d)
+        assert d.s.tabs[0].buf.selected().contains("Go back to [[Plan]].")
+        assert d.s.tabs[0].live.from == 0 && d.s.tabs[0].live.to >= d.s.tabs[0].buf.selection().1
     }
 }
