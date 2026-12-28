@@ -401,3 +401,40 @@ test "views stay inside their limits at any window size" {
         }
     }
 }
+
+test "typing [[ offers notes, and taking one closes the link" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "draft.md", "")?
+        let s = start(root)?
+        send(mut s, .Open { path: "draft.md", fresh: false, line: .None })
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("[[")))
+        assert s.suggest is .Some(_)
+        send(mut s, .Edit(.Insert("not")))
+        send(mut s, .SuggestPick(u64.MAX))
+        assert s.tabs[s.active].buf.text == "[[Notes]]" && s.tabs[s.active].buf.caret == 9
+        assert s.suggest is .None
+        // Inside a link that is already closed, only the name is replaced.
+        send(mut s, .Edit(.Go { motion: .Left, extend: false }))
+        send(mut s, .Edit(.Go { motion: .Left, extend: false }))
+        send(mut s, .Edit(.Backspace(true)))
+        send(mut s, .Edit(.Insert("Pla")))
+        send(mut s, .SuggestPick(0))
+        assert s.tabs[s.active].buf.text == "[[Plan]]"
+        // Escape puts the list away without leaving the text, and moving does too.
+        send(mut s, .Edit(.Insert(" [[Ho")))
+        assert s.suggest is .Some(_)
+        send(mut s, .Escape)
+        assert s.suggest is .None && s.tabs[s.active].mode == .Write
+        send(mut s, .Edit(.Insert("m")))
+        send(mut s, .Edit(.Go { motion: .Left, extend: false }))
+        assert s.suggest is .None
+        // Code keeps its brackets to itself.
+        send(mut s, .Edit(.All))
+        send(mut s, .Edit(.Insert("```\n[[")))
+        assert s.suggest is .None
+    }
+}

@@ -278,3 +278,30 @@ test "the wheel scrolls the pane under the pointer" {
         }
     }
 }
+
+test "the list under [[ takes the keyboard and the mouse" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        click(mut d, 914.0, 60.0)
+        click(mut d, 600.0, 600.0)
+        write(mut d, "[[")
+        assert d.s.suggest is .Some(_)
+        press(mut d, .Down)
+        let second = if d.s.suggest is .Some(g) { g.items[1].link.clone() } else { "" }
+        assert d.s.suggest is .Some(g) && g.sel == 1
+        press(mut d, .Enter)
+        assert d.s.tabs[0].buf.text.ends_with("[[$second]]") && d.s.suggest is .None
+        // The same list with the mouse: the first row under the caret.
+        write(mut d, "\n[[")
+        let row = vault.edit.row_of(d.s.tabs[0].rows, d.s.tabs[0].buf.caret)
+        let first = if d.s.suggest is .Some(g) { g.items[0].link.clone() } else { "" }
+        let under = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + (row + 1).to_f32() * vault.app.ROW_H
+        click(mut d, d.s.panes().side + vault.app.PAD_X + 80.0, under + 2.0 + 5.0 + 15.0)
+        assert d.s.tabs[0].buf.text.ends_with("[[$first]]")
+        // The editor still has the keyboard.
+        write(mut d, "!")
+        assert d.s.tabs[0].buf.text.ends_with("]]!")
+    }
+}

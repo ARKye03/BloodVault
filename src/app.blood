@@ -85,6 +85,9 @@ pub enum Msg {
     Palette
     Query { text: str }
     Step { by: i64 }
+    /// Move in, or take from, the list under `[[`.
+    SuggestStep { by: i64 }
+    SuggestPick { at: u64 }
     Pick { at: u64, fresh: bool }
     PickHere { fresh: bool }
     Escape
@@ -236,6 +239,8 @@ pub struct State {
     pub done: bool = false
     /// The graph takes the place of the note while it is open.
     pub graph: Option<vault.graph.Graph> = .None
+    /// Open while a `[[` link is being typed.
+    pub suggest: Option<vault.suggest.Suggest> = .None
     /// Picture files of the vault.
     pub files: Vec<str> = []
     pub pictures: Vec<Picture> = []
@@ -684,6 +689,56 @@ priv fn Tab.offset_at(t: Tab, x: f32, y: f32, cell: f32) -> u64 {
     vault.edit.at_col(t.buf.text, t.rows[r].start, t.rows[r].end, col)
 }
 
+/// Looks at what is being typed: a `[[` still open offers notes, `![[` offers pictures.
+priv fn State.resuggest(mut s: State) {
+    s.suggest = .None
+    let i = s.active
+    if s.tabs[i].buf.has_selection() { return }
+    let caret = s.tabs[i].buf.caret
+    let from = vault.suggest.open_at(s.tabs[i].buf.text, caret) ?? return
+    if s.tabs[i].in_code(from) { return }
+    let query: str = s.tabs[i].buf.text[from..caret].clone()
+    let path = s.active_path()
+    let items = if from >= 3 && s.tabs[i].buf.text.byte(from - 3) == '!' {
+        vault.suggest.pictures(s.files, query)
+    } else {
+        vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
+    }
+    if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
+}
+
+/// Writes offer `at` over what was typed and closes the link.
+priv fn State.accept(mut s: State, at: u64) {
+    let open = std.mem.replace(mut s.suggest, .None)
+    if move open is .Some(g) {
+        let at = if at == u64.MAX { g.sel } else { at }
+        if s.tabs.is_empty() || at >= g.items.len() { return }
+        let i = s.active
+        if g.path != s.tabs[i].path || g.caret != s.tabs[i].buf.caret { return }
+        let link: str = g.items[at].link.clone()
+        let (end, closed) = vault.suggest.close_of(s.tabs[i].buf.text, g.caret)
+        if closed {
+            s.tabs[i].buf.replace(g.from, end, link)
+            s.tabs[i].buf.place(g.from + link.len() + 2, false)
+        } else {
+            s.tabs[i].buf.replace(g.from, end, "$link]]")
+        }
+        s.tabs[i].touch()
+        let cols = cols_for(s)
+        s.tabs[i].rewrap(cols)
+        s.reveal = true
+    }
+}
+
+/// Whether `at` sits inside a code block.
+priv fn Tab.in_code(t: Tab, at: u64) -> bool {
+    let line: u64 = 0
+    let head = vault.scan.body_start(t.buf.text)
+    if at < head { return false }
+    for i in 0..at { if t.buf.text.byte(i) == '\n' { line += 1 } }
+    line < t.fenced.len() && t.fenced[line]
+}
+
 priv fn State.edit(mut s: State, move op: Op) {
     if s.tabs.is_empty() { return }
     let i = s.active
@@ -694,6 +749,8 @@ priv fn State.edit(mut s: State, move op: Op) {
     let rev = s.tabs[i].buf.rev
     let page_rows = std.num.max((s.panes().h / ROW_H).to_i64() - 2, 1)
     s.reveal = true
+    let typing = match op { .Insert(_) | .Backspace(_) | .Delete(_) => true, _ => false }
+    let release = match op { .Release => true, _ => false }
     let writes = match op {
         .Insert(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Undo | .Redo | .Cut | .Paste | .Mark(_) => true
         _ => false
@@ -742,6 +799,7 @@ priv fn State.edit(mut s: State, move op: Op) {
         s.tabs[i].rewrap(cols)
         if s.note_bad { s.say("") }
     }
+    if typing && s.tabs[i].buf.rev != rev { s.resuggest() } else if !release { s.suggest = .None }
 }
 
 priv fn State.scroll(mut s: State, area: Area, by: f32) {
@@ -786,6 +844,7 @@ priv fn State.follow_editor(mut s: State) {
 }
 
 priv fn State.leave_overlay(mut s: State) -> bool {
+    if s.suggest is .Some(_) { s.suggest = .None; return true }
     if !(s.dialog is .None) { s.dialog = .None; return true }
     if s.palette is .Some(_) { s.palette = .None; return true }
     if s.find is .Some(_) { s.find = .None; return true }
@@ -818,6 +877,12 @@ priv fn State.focus_editor(s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Anything that is not typing, looking or saving takes the list away.
+    match m {
+        .Edit(_) | .Idle | .Window { w: _, h: _ } | .Scroll { area: _, by: _ } | .ScrollTo { area: _, part: _ }
+        | .SuggestStep(_) | .SuggestPick(_) | .Refresh | .Save | .Escape => {}
+        _ => s.suggest = .None
+    }
     match move m {
         .Window { w, h } => { s.w = w; s.h = h }
         .Idle => {}
@@ -890,6 +955,15 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if n > 0 { s.sel = ((s.sel.to_i64() + by + n) % n).to_u64() }
         }
         .Pick { at, fresh } => s.pick(at, fresh)
+        .SuggestStep(by) => {
+            let open = std.mem.replace(mut s.suggest, .None)
+            if move open is .Some(g) {
+                let n = g.items.len().to_i64()
+                g.sel = ((g.sel.to_i64() + by + n) % n).to_u64()
+                s.suggest = .Some(move g)
+            }
+        }
+        .SuggestPick(at) => { s.accept(at); s.focus_editor(mut cmds) }
         .PickHere(fresh) => if s.results.hits.is_empty() {
             if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
         } else { s.pick(s.sel, fresh) }

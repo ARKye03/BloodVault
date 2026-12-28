@@ -111,6 +111,7 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             }
             status(s, mut v)
         }
+        if s.suggest is .Some(g) { suggestions(s, g, mut v) }
         if s.palette is .Some(_) { palette(s, mut v) }
         if !(s.dialog is .None) { dialog(s, mut v) }
         keys(s, mut v)
@@ -780,7 +781,8 @@ priv fn editor(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32
         track(mut v, "bar", .Edit, y, s.tabs[i].edit_h(), h)
     }
     let dragging = s.drag
-    v.on_input { move e => typed(move e, dragging) }
+    let listed = s.suggest is .Some(_)
+    v.on_input { move e => typed(move e, dragging, listed) }
     v.describe_click_label("Note text")
 }
 
@@ -823,10 +825,52 @@ priv fn edit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k:
     }
 }
 
+/// The list under the caret while a `[[` link is typed. The editor keeps the keyboard.
+priv fn suggestions(s: vault.app.State, g: vault.suggest.Suggest, mut v: ui.View<vault.app.Msg>) {
+    if s.tabs.is_empty() || s.graph is .Some(_) { return }
+    let i = s.active
+    if s.tabs[i].mode == .Read || s.tabs[i].rows.is_empty() || g.path != s.tabs[i].path || g.caret != s.tabs[i].buf.caret { return }
+    let p = s.panes()
+    let row = vault.edit.row_of(s.tabs[i].rows, g.caret)
+    let col = vault.edit.cols_between(s.tabs[i].buf.text, s.tabs[i].rows[row].start, std.num.min(g.from, s.tabs[i].rows[row].end)).to_f32()
+    let line = vault.app.PAD_TOP + row.to_f32() * vault.app.ROW_H - s.tabs[i].edit_y
+    let finding = if s.find is .Some(_) { vault.app.FIND_H } else { 0.0 }
+    let top = vault.app.TABS_H + vault.app.BAR_H + finding
+    // Scrolled out of sight: no list floating over something else.
+    if line < 0.0 || line > p.h - vault.app.ROW_H { return }
+    let w: f32 = 360.0
+    let row_h: f32 = 30.0
+    let h = g.items.len().to_f32() * row_h + 10.0
+    let x = std.num.max(std.num.min(p.side + vault.app.PAD_X + col * s.cell - 12.0, s.w - w - 8.0), p.side + 4.0)
+    let under = top + line + vault.app.ROW_H + 2.0
+    let y = if under + h > s.h - vault.app.STATUS_H { std.num.max(top + line - h - 2.0, top) } else { under }
+    v.col("suggest", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y, left: x } }) { mut v =>
+        let style = card(mut v)
+        v.col("card", ui.Box { w: fixed(w), h: .Hug, pad: ui.Insets.xy(5.0, 5.0), style }) { mut v =>
+            for k in 0..g.items.len() {
+                let on = k == g.sel
+                let look = v.style(over(if on { press(6.0, .Some(tint(RED, 0.2))) } else { press(6.0) }))
+                v.row_ix(k, ui.Box { w: .Fill, h: fixed(row_h), style: look }) { mut v =>
+                    let dir: str = g.items[k].folder.clone()
+                    let side = if dir.is_empty() { 0.0 } else { w * 0.36 }
+                    let name = fit(mut v, g.items[k].name, w - side - 36.0, 13.5, 1)
+                    put(mut v, name, 10.0, row_h / 2.0, w - side - 30.0, 13.5, 1, TEXT)
+                    if side > 0.0 {
+                        let shown = fit(mut v, dir, side - 14.0, 11.5, 0)
+                        let dw = v.measure_text(shown, ui.Font.sized(11.5, 0))
+                        put(mut v, shown, w - 20.0 - dw, row_h / 2.0, dw, 11.5, 0, MUTED)
+                    }
+                }
+                v.on_click(.SuggestPick(k))
+            }
+        }
+    }
+}
+
 priv fn go(motion: vault.edit.Motion, extend: bool) -> ui.Reply<vault.app.Msg> { .Send(.Edit(.Go { motion, extend })) }
 
 /// What a key, a character or the mouse does in the editor. App shortcuts pass through.
-priv fn typed(move e: ui.InputEvent, dragging: bool) -> ui.Reply<vault.app.Msg> {
+priv fn typed(move e: ui.InputEvent, dragging: bool, listed: bool) -> ui.Reply<vault.app.Msg> {
     let shift = e.mods.shift
     let ctrl = e.mods.cmd
     match e.kind {
@@ -837,6 +881,14 @@ priv fn typed(move e: ui.InputEvent, dragging: bool) -> ui.Reply<vault.app.Msg> 
         .Text(text) => if ctrl || text.is_empty() { .Pass } else { .Send(.Edit(.Insert(text.clone()))) }
         .Key { key, repeat: _ } => {
             if e.mods.opt || e.mods.ctrl { return .Pass }
+            if listed && !ctrl && !shift {
+                match key {
+                    .Up => return .Send(.SuggestStep(-1))
+                    .Down => return .Send(.SuggestStep(1))
+                    .Enter | .Tab => return .Send(.SuggestPick(u64.MAX))
+                    _ => {}
+                }
+            }
             match key {
                 .Left => go(if ctrl { .WordLeft } else { .Left }, shift)
                 .Right => go(if ctrl { .WordRight } else { .Right }, shift)
