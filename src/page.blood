@@ -1,0 +1,854 @@
+/// Markdown turned into positioned lines of text, ready to draw. Sizes are in points.
+namespace vault.page
+
+pub const BODY: u8 = 0
+pub const MEDIUM: u8 = 1
+pub const SEMIBOLD: u8 = 2
+pub const BOLD: u8 = 3
+pub const MONO: u8 = 4
+pub const ITALIC: u8 = 16
+pub const BOLD_ITALIC: u8 = 17
+
+pub const NO_LINK: u32 = 0xffff_ffff
+
+priv const BODY_PT: f32 = 15.0
+priv const BODY_H: f32 = 25.0
+priv const CODE_PT: f32 = 13.0
+priv const CODE_H: f32 = 20.0
+priv const CELL_PT: f32 = 14.0
+priv const CELL_H: f32 = 22.0
+priv const STEP: f32 = 26.0
+
+/// How wide a run of text is. The app asks DirectWrite, tests use a fixed grid.
+pub service Metrics { fn width(text: str, face: u8, size: f32) -> f32 }
+
+/// Every character is half its size wide.
+pub layer Metrics.Grid: Metrics {
+    fn width(text: str, face: u8, size: f32) -> f32 {
+        let _ = face
+        vault.edit.cols_between(text, 0, text.len()).to_f32() * size * 0.5
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ink { Body, Strong, Muted, Link, Missing, Tag, Code, Accent }
+
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub face: u8 = BODY
+    pub size: f32 = BODY_PT
+    pub ink: Ink = .Body
+    /// Index into `Page.targets`, or `NO_LINK`.
+    pub link: u32 = NO_LINK
+    pub chip: bool = false
+    pub strike: bool = false
+}
+
+pub struct Seg {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub text: str
+    pub look: Look
+    /// Where `text` starts in `Page.text`.
+    pub at: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Text
+    Gap
+    Rule
+    Code { first: bool, last: bool }
+    Row { head: bool, odd: bool, last: bool }
+    Prop
+}
+
+@derive(Eq, Show)
+pub enum Mark {
+    None
+    Bullet { x: f32 }
+    Number { x: f32, text: str }
+    Task { x: f32, done: bool, link: u32 }
+}
+
+pub struct Line {
+    pub y: f32
+    pub h: f32
+    pub x: f32
+    pub w: f32
+    pub kind: Kind
+    /// Byte offset in the note of the block this line came from.
+    pub src: u64
+    /// Left edge of each quote bar beside this line.
+    pub bars: Vec<f32>
+    pub mark: Mark
+    pub segs: Vec<Seg>
+}
+
+@derive(Eq, Show)
+pub enum Target {
+    Note { name: str }
+    Web { url: str }
+    Tag { name: str }
+    /// The `[` of a task box, as a byte offset in the note.
+    Task { at: u64 }
+}
+
+pub struct Page {
+    pub lines: Vec<Line> = []
+    pub targets: Vec<Target> = []
+    /// Everything shown, for finding text.
+    pub text: str = ""
+    pub h: f32 = 0.0
+}
+
+priv struct Table { face: u8, size: f32, ascii: Vec<f32>, other: std.Map<u32, f32> }
+
+/// Character widths already asked for.
+pub struct Fonts { priv tables: Vec<Table> = [] }
+
+pub fn Fonts.new() -> Fonts { Fonts {} }
+
+priv fn Fonts.advance(mut f: Fonts, c: u32, face: u8, size: f32) -> f32 needs { Metrics } {
+    let k: u64 = 0
+    while k < f.tables.len() && !(f.tables[k].face == face && f.tables[k].size == size) { k += 1 }
+    if k == f.tables.len() {
+        f.tables.push(Table { face, size, ascii: Vec.filled(128, -1.0), other: std.Map.new() })
+    }
+    let i = c.to_u64()
+    if i < 128 {
+        if f.tables[k].ascii[i] < 0.0 { f.tables[k].ascii[i] = Metrics.width(one(c), face, size) }
+        return f.tables[k].ascii[i]
+    }
+    let hit = f.tables[k].other.get(c) catch { NotFound {} => -1.0 }
+    if hit >= 0.0 { return hit }
+    let w = Metrics.width(one(c), face, size)
+    f.tables[k].other.insert(c, w)
+    w
+}
+
+priv fn one(c: u32) -> str {
+    let s = ""
+    std.text.push_char(mut s, std.text.Char(c))
+    s
+}
+
+priv fn Fonts.sum(mut f: Fonts, text: str, from: u64, to: u64, look: Look) -> f32 needs { Metrics } {
+    let w: f32 = 0.0
+    let i = from
+    while i < to {
+        let d = std.text.decode_char(text, i)
+        w += f.advance(d.c, look.face, look.size)
+        i += d.len
+    }
+    w
+}
+
+/// Distance from the top of a run's box to its baseline.
+priv fn ascent(look: Look) -> f32 { look.size * (if look.face == MONO { 0.977 } else { 1.079 }) }
+
+priv struct Piece { text: str, look: Look, hard: bool = false }
+
+@derive(Copy)
+priv struct Atom { piece: u64, start: u64, end: u64, space: bool, hard: bool, w: f32 }
+
+priv fn atoms_of(pieces: Vec<Piece>, mut fonts: Fonts) -> Vec<Atom> needs { Metrics } {
+    let out: Vec<Atom> = []
+    let space = false
+    for p in 0..pieces.len() {
+        if pieces[p].hard {
+            out.push(Atom { piece: p, start: 0, end: 0, space: false, hard: true, w: 0.0 })
+            space = false
+            continue
+        }
+        let n = pieces[p].text.len()
+        let i: u64 = 0
+        while i < n {
+            if pieces[p].text.byte(i) == ' ' { space = true; i += 1; continue }
+            let end = std.bytes.find_byte(pieces[p].text, i, n, ' ')
+            let w = fonts.sum(pieces[p].text, i, end, pieces[p].look)
+            out.push(Atom { piece: p, start: i, end, space, hard: false, w })
+            space = false
+            i = end
+        }
+    }
+    out
+}
+
+/// One finished row of `atoms`, with each run measured whole so kerning cannot drift.
+priv fn set_row(pieces: Vec<Piece>, atoms: Vec<Atom>, mut fonts: Fonts) -> Vec<Seg> needs { Metrics } {
+    let out: Vec<Seg> = []
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < atoms.len() {
+        let a = atoms[i]
+        let look = pieces[a.piece].look
+        let end = a.end
+        let j = i + 1
+        while j < atoms.len() && atoms[j].piece == a.piece { end = atoms[j].end; j += 1 }
+        if a.space && !out.is_empty() { x += fonts.advance(32, look.face, look.size) }
+        let text: str = pieces[a.piece].text[a.start..end].clone()
+        let w = Metrics.width(text, look.face, look.size)
+        if look.chip { x += 4.0 }
+        out.push(Seg { x, y: 0.0, w, text: move text, look, at: 0 })
+        x += w
+        if look.chip { x += 4.0 }
+        i = j
+    }
+    out
+}
+
+/// Breaks `pieces` into rows no wider than `width`. Words longer than a row are split.
+priv fn wrap(pieces: Vec<Piece>, width: f32, mut fonts: Fonts) -> Vec<Vec<Seg>> needs { Metrics } {
+    let atoms = atoms_of(pieces, mut fonts)
+    let rows: Vec<Vec<Seg>> = []
+    let row: Vec<Atom> = []
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < atoms.len() {
+        if atoms[i].hard {
+            rows.push(set_row(pieces, row, mut fonts))
+            row.clear()
+            x = 0.0
+            i += 1
+            continue
+        }
+        let j = i + 1
+        let need = atoms[i].w
+        while j < atoms.len() && !atoms[j].space && !atoms[j].hard { need += atoms[j].w; j += 1 }
+        let look = pieces[atoms[i].piece].look
+        let gap = if atoms[i].space && x > 0.0 { fonts.advance(32, look.face, look.size) } else { 0.0 }
+        if x > 0.0 && x + gap + need > width {
+            rows.push(set_row(pieces, row, mut fonts))
+            row.clear()
+            x = 0.0
+            gap = 0.0
+        }
+        if need <= width {
+            for k in i..j { row.push(atoms[k]) }
+            x += gap + need
+            i = j
+            continue
+        }
+        for k in i..j {
+            let a = atoms[k]
+            let from = a.start
+            let at = a.start
+            while at < a.end {
+                let d = std.text.decode_char(pieces[a.piece].text, at)
+                let w = fonts.advance(d.c, pieces[a.piece].look.face, pieces[a.piece].look.size)
+                if x > 0.0 && x + w > width {
+                    if at > from { row.push(Atom { piece: a.piece, start: from, end: at, space: false, hard: false, w: 0.0 }) }
+                    rows.push(set_row(pieces, row, mut fonts))
+                    row.clear()
+                    x = 0.0
+                    from = at
+                }
+                x += w
+                at += d.len
+            }
+            if a.end > from { row.push(Atom { piece: a.piece, start: from, end: a.end, space: false, hard: false, w: 0.0 }) }
+        }
+        i = j
+    }
+    if !row.is_empty() || rows.is_empty() { rows.push(set_row(pieces, row, mut fonts)) }
+    rows
+}
+
+priv struct Flow {
+    page: Page = Page {}
+    left: f32 = 0.0
+    right: f32
+    bars: Vec<f32> = []
+    lefts: Vec<f32> = []
+    gap: f32 = 0.0
+    /// The next block opens an item or a quote, so it adds no space of its own.
+    fresh: bool = true
+    after_head: bool = false
+    mark: Mark = .None
+    src: u64 = 0
+}
+
+priv fn Flow.want(mut f: Flow, gap: f32) {
+    if f.fresh { f.fresh = false; return }
+    f.gap = if f.after_head { 8.0 } else { std.num.max(f.gap, gap) }
+    f.after_head = false
+}
+
+priv fn Flow.push(mut f: Flow, kind: Kind, h: f32, move segs: Vec<Seg>, soft: bool) {
+    if f.gap > 0.0 && !f.page.lines.is_empty() {
+        let last = f.page.lines.len() - 1
+        let keep = std.num.min(f.page.lines[last].bars.len(), f.bars.len())
+        let bars: Vec<f32> = []
+        for i in 0..keep { bars.push(f.bars[i]) }
+        let gap = f.gap
+        f.page.lines.push(Line { y: f.page.h, h: gap, x: f.left, w: 0.0, kind: .Gap, src: f.src, bars: move bars, mark: .None, segs: [] })
+        f.page.h += gap
+    }
+    f.gap = 0.0
+    let edge: f32 = 0.0
+    for i in 0..segs.len() {
+        if i > 0 && segs[i].x > edge + 1.0 { f.page.text.push(" ") }
+        segs[i].at = f.page.text.len()
+        f.page.text.push(segs[i].text)
+        edge = segs[i].x + segs[i].w
+    }
+    f.page.text.push(if soft { " " } else { "\n" })
+    let mark = std.mem.replace(mut f.mark, .None)
+    f.page.lines.push(Line { y: f.page.h, h, x: f.left, w: f.right - f.left, kind, src: f.src, bars: f.bars.clone(), mark: move mark, segs: move segs })
+    f.page.h += h
+}
+
+/// Puts a row's runs on one baseline inside a line `h` tall.
+priv fn seat(mut segs: Vec<Seg>, h: f32, size: f32) {
+    let base = (h - size * 1.33) / 2.0 + size * 1.079
+    for i in 0..segs.len() { segs[i].y = base - ascent(segs[i].look) }
+}
+
+priv fn Flow.text(mut f: Flow, pieces: Vec<Piece>, h: f32, size: f32, mut fonts: Fonts) needs { Metrics } {
+    let rows = wrap(pieces, f.right - f.left, mut fonts)
+    let n = rows.len()
+    let i: u64 = 0
+    for segs in move rows {
+        seat(mut segs, h, size)
+        i += 1
+        f.push(.Text, h, move segs, i < n)
+    }
+}
+
+/// `text` with every `[[...]]` swapped for one private-use character and filler of the same
+/// length, so Markdown rules cannot break a link and offsets stay true.
+priv fn mask(text: str) -> (str, Vec<str>) {
+    let inner: Vec<str> = []
+    let n = text.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let at: u64 = 0
+    while at < n {
+        let open = std.bytes.find(text, at, n, "[[")
+        out.push_str(text[at..open])
+        if open >= n { break }
+        let end = vault.scan.wikilink_end(text, open)
+        if end == 0 || inner.len() >= 6400 {
+            out.push_str(text[open..open + 1])
+            at = open + 1
+            continue
+        }
+        let c = 0xE000 + inner.len()
+        out.push_byte(0xEE + ((c - 0xE000) >> 12).to_u8())
+        out.push_byte(0x80 + ((c >> 6) & 63).to_u8())
+        out.push_byte(0x80 + (c & 63).to_u8())
+        for _ in open + 3..end { out.push_byte(2) }
+        inner.push(text[open + 2..end - 2].clone())
+        at = end
+    }
+    let masked = out.to_str() catch { std.Malformed { .. } => { inner.clear(); text.clone() } }
+    (move masked, move inner)
+}
+
+/// The link hidden at `at`, and the offset past it.
+priv fn hidden(text: str, at: u64, inner: Vec<str>) -> Option<(u64, u64)> {
+    let b = text.byte(at)
+    if (b != 0xEE && b != 0xEF) || at + 3 >= text.len() || text.byte(at + 3) != 2 { return .None }
+    let c = std.text.decode_char(text, at).c.to_u64()
+    if c < 0xE000 || c - 0xE000 >= inner.len() { return .None }
+    let end = at + 3
+    while end < text.len() && text.byte(end) == 2 { end += 1 }
+    .Some((c - 0xE000, end))
+}
+
+priv fn unmask(text: str, inner: Vec<str>) -> str {
+    if inner.is_empty() { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) >= 0xEE && hidden(text, i, inner) is .Some((k, end)) {
+            out.push(text[from..i])
+            out.push("[[")
+            out.push(inner[k])
+            out.push("]]")
+            i = end
+            from = end
+        } else { i += 1 }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+priv struct Spans {
+    pieces: Vec<Piece> = []
+    base: Look
+    em: u64 = 0
+    strong: u64 = 0
+    del: u64 = 0
+    link: u32 = NO_LINK
+    image: bool = false
+}
+
+priv fn Spans.look(s: Spans) -> Look {
+    let l = s.base
+    let heavy = l.face == SEMIBOLD || l.face == BOLD
+    if s.em > 0 { l.face = if heavy || s.strong > 0 { BOLD_ITALIC } else { ITALIC } }
+    else if s.strong > 0 { l.face = if heavy { BOLD } else { SEMIBOLD } }
+    if s.strong > 0 && l.ink == .Body { l.ink = .Strong }
+    if s.del > 0 { l.strike = true; l.ink = .Muted }
+    if s.link != NO_LINK { l.link = s.link; l.ink = .Link }
+    if s.image { l.ink = .Muted }
+    l
+}
+
+/// Adds `text` with its runs of spaces and line breaks folded to one space.
+priv fn Spans.add(mut s: Spans, text: str, look: Look) {
+    if text.is_empty() { return }
+    let clean = std.text.with_capacity(text.len())
+    let from: u64 = 0
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b > 32 { i += 1; continue }
+        clean.push(text[from..i])
+        clean.push(" ")
+        while i < n && text.byte(i) <= 32 { i += 1 }
+        from = i
+    }
+    clean.push(text[from..n])
+    s.pieces.push(Piece { text: move clean, look })
+}
+
+priv fn is_image(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".pdf", ".mp3", ".mp4", ".webm", ".canvas", ".base"] {
+        if low.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn add_target(mut t: Vec<Target>, move item: Target) -> u32 {
+    t.push(move item)
+    (t.len() - 1).to_u32()
+}
+
+priv fn Spans.wiki(mut s: Spans, inner: str, mut targets: Vec<Target>, known: |str| -> bool) {
+    let name = vault.scan.link_target(inner)
+    let label = vault.scan.link_label(inner)
+    let look = s.look()
+    if is_image(name) || name.is_empty() {
+        look.ink = .Muted
+    } else {
+        look.ink = if known(name) { .Link } else { .Missing }
+        look.link = add_target(mut targets, .Note(move name))
+    }
+    s.add(label, look)
+}
+
+/// Splits plain text at hidden wikilinks and `#tags`.
+priv fn Spans.plain(mut s: Spans, text: str, inner: Vec<str>, mut targets: Vec<Target>, known: |str| -> bool) {
+    let from: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b >= 0xEE && hidden(text, i, inner) is .Some((k, end)) {
+            // `![[note]]` shows as a plain link.
+            let cut = if i > from && text.byte(i - 1) == '!' { i - 1 } else { i }
+            s.add(text[from..cut].clone(), s.look())
+            s.wiki(inner[k], mut targets, known)
+            i = end
+            from = end
+            continue
+        }
+        if b == '#' && s.link == NO_LINK {
+            let k = vault.scan.tag_len(text, i)
+            if k > 1 {
+                s.add(text[from..i].clone(), s.look())
+                let look = s.look()
+                look.ink = .Tag
+                look.link = add_target(mut targets, .Tag(text[i + 1..i + k].clone()))
+                s.add(text[i..i + k].clone(), look)
+                i += k
+                from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    s.add(text[from..n].clone(), s.look())
+}
+
+priv fn Spans.on(mut s: Spans, ev: md.Inline, inner: Vec<str>, mut targets: Vec<Target>, known: |str| -> bool) {
+    match ev {
+        .Text(text) => s.plain(std.text.from_utf8_lossy(text), inner, mut targets, known)
+        .Code(text) => {
+            let look = s.look()
+            look.face = MONO
+            look.size = s.base.size * 0.88
+            look.chip = true
+            if look.link == NO_LINK { look.ink = .Code }
+            s.add(unmask(std.text.from_utf8_lossy(text), inner), look)
+        }
+        .Html(text) => {
+            let raw = unmask(std.text.from_utf8_lossy(text), inner)
+            if raw == "<br>" || raw == "<br/>" || raw == "<br />" {
+                s.pieces.push(Piece { text: "", look: s.look(), hard: true })
+            } else if !raw.starts_with("<!--") {
+                let look = s.look()
+                look.ink = .Muted
+                s.add(raw, look)
+            }
+        }
+        .Autolink { kind: _, text, safe: _ } => {
+            let raw = std.text.from_utf8_lossy(text)
+            let url = if raw.starts_with("www.") { "https://$raw" } else { raw.clone() }
+            let look = s.look()
+            if vault.path.is_web_url(url) {
+                look.ink = .Link
+                look.link = add_target(mut targets, .Web(move url))
+            }
+            s.add(raw, look)
+        }
+        .Open(tag) => match tag { .Em => s.em += 1, .Strong => s.strong += 1, .Del => s.del += 1 }
+        .Close(tag) => match tag { .Em => s.em -= 1, .Strong => s.strong -= 1, .Del => s.del -= 1 }
+        .Link { dest, title: _, safe: _ } => {
+            let raw = std.text.from_utf8_lossy(dest)
+            // Anything that is neither a web page nor a note of this vault stays plain text.
+            if vault.path.is_web_url(raw) { s.link = add_target(mut targets, .Web(move raw)) }
+            else if vault.scan.note_dest(raw) is .Some(name) { s.link = add_target(mut targets, .Note(move name)) }
+        }
+        .EndLink => s.link = NO_LINK
+        .Image { .. } => s.image = true
+        .EndImage => s.image = false
+        .Break(kind) => if kind == .Hard {
+            s.pieces.push(Piece { text: "", look: s.look(), hard: true })
+        } else {
+            s.add(" ", s.look())
+        }
+    }
+}
+
+priv fn heading_size(level: u64) -> (f32, f32) {
+    match level {
+        1 => (28.0, 38.0)
+        2 => (22.0, 32.0)
+        3 => (18.5, 28.0)
+        4 => (16.0, 26.0)
+        _ => (15.0, 25.0)
+    }
+}
+
+priv fn Flow.code(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
+    let look = Look { face: MONO, size: CODE_PT, ink: .Code }
+    let cell = fonts.advance(109, MONO, CODE_PT)
+    let cols = std.num.max((std.num.max(f.right - f.left - 32.0, 80.0) / cell).to_u64(), 8)
+    let kept = std.text.trim_end_view(text).len()
+    let body: str = text[0..kept].clone().replace("\t", "    ")
+    let rows = vault.edit.wrap(body, cols)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let segs: Vec<Seg> = []
+        if r.end > r.start {
+            let t: str = body[r.start..r.end].clone()
+            segs.push(Seg { x: 16.0, y: 0.0, w: vault.edit.cols_between(body, r.start, r.end).to_f32() * cell, text: move t, look, at: 0 })
+        }
+        let first = i == 0
+        let last = i + 1 == rows.len()
+        let h = CODE_H + (if first { 10.0 } else { 0.0 }) + (if last { 10.0 } else { 0.0 })
+        for k in 0..segs.len() { segs[k].y = (if first { 10.0 } else { 0.0 }) + 1.5 }
+        f.push(.Code { first, last }, h, move segs, false)
+    }
+}
+
+/// Lays out one table row and returns its height and runs.
+priv fn set_cells(cells: Vec<Vec<Piece>>, widths: Vec<f32>, aligns: Vec<md.Align>, mut fonts: Fonts) -> (f32, Vec<Seg>) needs { Metrics } {
+    let out: Vec<Seg> = []
+    let most: u64 = 1
+    let x: f32 = 0.0
+    for c in 0..widths.len() {
+        let room = widths[c] - 24.0
+        if c < cells.len() {
+            let rows = wrap(cells[c], room, mut fonts)
+            most = std.num.max(most, rows.len())
+            let k: u64 = 0
+            for segs in move rows {
+                let used: f32 = 0.0
+                if segs.len() > 0 { let s = segs.len() - 1; used = segs[s].x + segs[s].w }
+                let shift: f32 = match aligns[c] { .Right => room - used, .Center => (room - used) / 2.0, _ => 0.0 }
+                seat(mut segs, CELL_H, CELL_PT)
+                for s in move segs {
+                    s.x += x + 12.0 + std.num.max(shift, 0.0)
+                    s.y += 7.0 + k.to_f32() * CELL_H
+                    out.push(move s)
+                }
+                k += 1
+            }
+        }
+        x += widths[c]
+    }
+    (most.to_f32() * CELL_H + 14.0, move out)
+}
+
+/// Column widths that fit `room`: narrow columns keep their size, wide ones share the rest.
+priv fn fit_columns(natural: Vec<f32>, room: f32) -> Vec<f32> {
+    let out = natural.clone()
+    let fixed: Vec<bool> = Vec.filled(natural.len(), false)
+    let left = room
+    let open = natural.len()
+    let total: f32 = 0.0
+    for w in natural { total += w }
+    if total <= room { return out }
+    let changed = true
+    while changed && open > 0 {
+        changed = false
+        let share = left / open.to_f32()
+        for i in 0..natural.len() {
+            if fixed[i] || natural[i] > share { continue }
+            fixed[i] = true
+            left -= natural[i]
+            open -= 1
+            changed = true
+            if open == 0 { break }
+        }
+    }
+    for i in 0..natural.len() { if !fixed[i] { out[i] = std.num.max(left / open.to_f32(), 64.0) } }
+    out
+}
+
+priv fn row_width(rows: Vec<Vec<Seg>>) -> f32 {
+    let w: f32 = 0.0
+    for r in rows { if r.len() > 0 { w = std.num.max(w, r[r.len() - 1].x + r[r.len() - 1].w) } }
+    w
+}
+
+priv fn Flow.props(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
+    let all = vault.scan.fields(text)
+    if all.is_empty() { return }
+    for p in all {
+        let key = std.text.ascii_lower_str(p.key)
+        let pieces: Vec<Piece> = []
+        let look = Look { size: 13.0 }
+        if key == "tags" || key == "tag" {
+            for part in p.value.replace(",", " ").split(" ") {
+                let bare = part.trim()
+                let name: str = if bare.starts_with("#") { bare[1..bare.len()].clone() } else { bare.clone() }
+                if name.is_empty() { continue }
+                if !pieces.is_empty() { pieces.push(Piece { text: "  ", look }) }
+                let link = add_target(mut f.page.targets, .Tag(name.clone()))
+                pieces.push(Piece { text: "#$name", look: Look { ink: .Tag, link, ..look } })
+            }
+        } else if !p.value.is_empty() { pieces.push(Piece { text: p.value.clone(), look }) }
+        let rows = wrap(pieces, std.num.max(f.right - f.left - 140.0, 80.0), mut fonts)
+        let first = true
+        for segs in move rows {
+            for i in 0..segs.len() { segs[i].x += 130.0 }
+            if first {
+                let name = p.key.clone()
+                let key_look = Look { size: 13.0, ink: .Muted }
+                let w = Metrics.width(name, BODY, 13.0)
+                segs.insert(0, Seg { x: 0.0, y: 0.0, w, text: move name, look: key_look, at: 0 }) catch { NotFound {} => {} }
+            }
+            first = false
+            seat(mut segs, 24.0, 13.0)
+            f.push(.Prop, 24.0, move segs, false)
+        }
+    }
+    f.gap = 10.0
+    f.push(.Rule, 1.0, [], false)
+    f.gap = 18.0
+}
+
+/// Inline Markdown as pieces, after any already in `lead`.
+priv fn inline(data: [u8], cell: bool, base: Look, move lead: Vec<Piece>, inner: Vec<str>, mut inl: md.Inlines, mut targets: Vec<Target>, known: |str| -> bool) -> Vec<Piece> {
+    let s = Spans { pieces: move lead, base }
+    if cell { inl.parse_cell(data, { ev => s.on(ev, inner, mut targets, known) }) }
+    else { inl.parse(data, { ev => s.on(ev, inner, mut targets, known) }) }
+    move s.pieces
+}
+
+/// Lays `text` out for a column `width` points wide. `known` says whether a link has a note.
+pub fn build(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool) -> Page needs { Metrics } {
+    let f = Flow { right: width }
+    let base = vault.scan.body_start(text)
+    if base > 0 { f.props(text, mut fonts) }
+    let (body, inner) = mask(text[base..text.len()].clone())
+    let depth: u64 = 0
+    md.parse_events(body, .Gfm) { batch, mut inl =>
+        for i in 0..batch.events.len() {
+            f.src = base + batch.sources[i].start
+            match batch.events[i] {
+                .Quote(count) => {
+                    f.want(14.0)
+                    for _ in 0..count {
+                        f.lefts.push(f.left)
+                        f.bars.push(f.left)
+                        f.left += 18.0
+                    }
+                    f.fresh = true
+                }
+                .EndQuote(count) => for _ in 0..count {
+                    f.left = f.lefts.pop() catch { NotFound {} => 0.0 }
+                    let _ = f.bars.pop() catch { NotFound {} => 0.0 }
+                    f.fresh = false
+                }
+                .Item { kind, position, task } => {
+                    if position is .First(_) {
+                        f.want(if depth == 0 { 10.0 } else { 4.0 })
+                        depth += 1
+                        f.lefts.push(f.left)
+                        f.left += STEP
+                    } else { f.want(4.0) }
+                    let x = f.left - STEP
+                    f.mark = match kind {
+                        .Ordered(start) => .Number { x, text: "$start." }
+                        .Bullet => .Bullet { x }
+                    }
+                    if task != .None {
+                        let from = batch.sources[i].start
+                        let at = std.bytes.find_byte(body, from, std.num.min(from + 64, body.len()), '[')
+                        let link = add_target(mut f.page.targets, .Task(base + at))
+                        f.mark = .Task { x, done: task == .Checked, link }
+                    }
+                    f.fresh = true
+                }
+                .EndItem => if f.mark != .None { f.push(.Text, BODY_H, [], false); f.fresh = false }
+                .EndList { kind: _, count } => {
+                    if f.mark != .None { f.push(.Text, BODY_H, [], false) }
+                    for _ in 0..count {
+                        f.left = f.lefts.pop() catch { NotFound {} => 0.0 }
+                        if depth > 0 { depth -= 1 }
+                    }
+                    f.fresh = false
+                }
+                .Heading { level, text: span } => {
+                    let (size, h) = heading_size(level)
+                    f.after_head = false
+                    f.want(match level { 1 => 28.0, 2 => 26.0, _ => 20.0 })
+                    let ink: Ink = if level == 6 { .Muted } else { .Strong }
+                    let pieces = inline(span.slice(batch.text), false, Look { face: SEMIBOLD, size, ink }, [], inner, mut inl, mut f.page.targets, known)
+                    f.text(pieces, h, size, mut fonts)
+                    f.after_head = true
+                }
+                .Para { text: span, parent: _ } => {
+                    let tight = md.is_tight_para(batch.events, i)
+                    f.want(if tight { 3.0 } else { 12.0 })
+                    let look = Look {}
+                    if task_done(f.mark) { look.ink = .Muted }
+                    let data = span.slice(batch.text)
+                    let lead: Vec<Piece> = []
+                    let skip: u64 = 0
+                    if !f.bars.is_empty() && data.len() > 3 && data[0] == '[' && data[1] == '!' {
+                        skip = callout(std.text.from_utf8_lossy(data), mut lead)
+                    }
+                    let rest = data[skip..data.len()]
+                    let pieces = inline(rest, false, look, move lead, inner, mut inl, mut f.page.targets, known)
+                    f.text(pieces, BODY_H, BODY_PT, mut fonts)
+                }
+                .Rule => { f.want(18.0); f.push(.Rule, 1.0, [], false); f.gap = 18.0 }
+                .Code { info: _, text: span } => {
+                    f.want(14.0)
+                    f.code(unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner), mut fonts)
+                    f.gap = 14.0
+                }
+                .Raw(span) => {
+                    let raw = unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner)
+                    if raw.trim().starts_with("<!--") { continue }
+                    f.want(12.0)
+                    f.code(raw, mut fonts)
+                }
+                .Table { text: span, layout } => {
+                    f.want(14.0)
+                    let data = span.slice(batch.text)
+                    let aligns: Vec<md.Align> = []
+                    let rows: Vec<Vec<Vec<Piece>>> = []
+                    let head: Vec<Vec<Piece>> = []
+                    for c in layout.start..layout.end {
+                        aligns.push(batch.columns[c].align)
+                        let look = Look { face: SEMIBOLD, size: CELL_PT, ink: .Strong }
+                        head.push(inline(batch.columns[c].cell.slice(data), true, look, [], inner, mut inl, mut f.page.targets, known))
+                    }
+                    rows.push(move head)
+                    let at = layout.body
+                    let spans: Vec<md.Span> = []
+                    while at < data.len() {
+                        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+                        let line = data[at..end]
+                        at = end + 1
+                        if line.len() == 0 { continue }
+                        spans.clear()
+                        md.split_table_row(line, mut spans)
+                        let cells: Vec<Vec<Piece>> = []
+                        for c in 0..std.num.min(spans.len(), aligns.len()) {
+                            cells.push(inline(spans[c].slice(line), true, Look { size: CELL_PT }, [], inner, mut inl, mut f.page.targets, known))
+                        }
+                        rows.push(move cells)
+                    }
+                    let natural: Vec<f32> = Vec.filled(aligns.len(), 40.0)
+                    for r in rows {
+                        for c in 0..r.len() {
+                            natural[c] = std.num.max(natural[c], row_width(wrap(r[c], 1.0e6, mut fonts)) + 26.0)
+                        }
+                    }
+                    let widths = fit_columns(natural, f.right - f.left)
+                    let full: f32 = 0.0
+                    for w in widths { full += w }
+                    let edge = f.right
+                    f.right = f.left + full
+                    for r in 0..rows.len() {
+                        let (h, segs) = set_cells(rows[r], widths, aligns, mut fonts)
+                        f.push(.Row { head: r == 0, odd: r % 2 == 1, last: r + 1 == rows.len() }, h, move segs, false)
+                    }
+                    f.right = edge
+                    f.gap = 14.0
+                }
+            }
+        }
+    }
+    move f.page
+}
+
+priv fn task_done(m: Mark) -> bool { m is .Task { x: _, done: true, link: _ } }
+
+/// Turns the `[!note] Title` line of a callout into a bold title. Returns the bytes it used.
+priv fn callout(text: str, mut out: Vec<Piece>) -> u64 {
+    let close = text.find("]") catch { NotFound {} => return 0 }
+    let line = std.bytes.find_byte(text, 0, text.len(), '\n')
+    if close > line || close < 3 { return 0 }
+    let start = close + 1
+    if start < line && (text.byte(start) == '-' || text.byte(start) == '+') { start += 1 }
+    let title = text[start..line].trim()
+    let name: str = if title.is_empty() { text[2..close].clone() } else { title }
+    let shown = "${std.text.ascii_upper_str(name[0..1].clone())}${name[1..name.len()]}"
+    out.push(Piece { text: if title.is_empty() { shown } else { name }, look: Look { face: SEMIBOLD, ink: .Accent } })
+    if line < text.len() { out.push(Piece { text: "", look: Look {}, hard: true }); line + 1 } else { line }
+}
+
+/// The line drawn at height `y`.
+pub fn Page.line_at(p: Page, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = p.lines.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if p.lines[mid].y <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The height showing source offset `at`, for keeping editor and preview together.
+pub fn Page.y_of(p: Page, at: u64) -> f32 {
+    let n = p.lines.len()
+    if n == 0 { return 0.0 }
+    let lo: u64 = 0
+    let hi = n
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if p.lines[mid].src <= at { lo = mid } else { hi = mid }
+    }
+    // `lo` is the last line of its block: go back to the first.
+    let first = lo
+    while first > 0 && p.lines[first - 1].src == p.lines[lo].src { first -= 1 }
+    let end = if lo + 1 < n { p.lines[lo + 1].src } else { p.lines[lo].src }
+    let top = p.lines[first].y
+    let bottom = p.lines[lo].y + p.lines[lo].h
+    if end <= p.lines[lo].src || at <= p.lines[lo].src { return top }
+    top + (bottom - top) * (at - p.lines[lo].src).to_f32() / (end - p.lines[lo].src).to_f32()
+}

@@ -1,0 +1,134 @@
+/// Layout of Markdown on a fixed grid: a character is half its size wide.
+namespace vault.page.tests
+
+priv fn lay(text: str, width: f32) -> vault.page.Page {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        vault.page.build(text, width, mut fonts, { name => name == "known" })
+    }
+}
+
+priv fn row(p: vault.page.Page, i: u64) -> str {
+    let out = ""
+    for s in p.lines[i].segs { if !out.is_empty() { out.push("|") }; out.push(s.text) }
+    out
+}
+
+/// Every shown row, gaps left out.
+priv fn rows(p: vault.page.Page) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..p.lines.len() { if p.lines[i].kind != .Gap { out.push(row(p, i)) } }
+    out
+}
+
+test "headings, emphasis and code become separate runs" {
+    let p = lay("# One\n\nplain **bold** *it* `x = 1`\n", 600.0)
+    let r = rows(p)
+    assert r.len() == 2
+    assert r[0] == "One"
+    assert r[1] == "plain|bold|it|x = 1"
+    let last = p.lines.len() - 1
+    assert p.lines[0].segs[0].look.size == 28.0
+    assert p.lines[last].segs[1].look.face == vault.page.SEMIBOLD
+    assert p.lines[last].segs[2].look.face == vault.page.ITALIC
+    assert p.lines[last].segs[3].look.chip
+}
+
+test "wikilinks point at notes and missing ones look different" {
+    let p = lay("see [[known|this]] and [[nowhere]], ok", 600.0)
+    assert row(p, 0) == "see|this|and|nowhere|, ok"
+    assert p.lines[0].segs[1].look.ink == .Link
+    assert p.lines[0].segs[3].look.ink == .Missing
+    assert p.targets[0] == .Note("known")
+    assert p.targets[1] == .Note("nowhere")
+}
+
+test "wikilinks survive Markdown characters and stay literal inside code" {
+    let p = lay("[[a_b_c]] and `[[raw]]`\n\n```\n[[fenced]]\n```\n", 600.0)
+    let r = rows(p)
+    assert r[0] == "a_b_c|and|[[raw]]"
+    assert r[1] == "[[fenced]]"
+    assert p.targets.len() == 1
+}
+
+test "a script link is never a target" {
+    let p = lay("[x](javascript:alert(1)) [y](file:///c:/a.exe) [z](https://example.com) [n](other.md)", 900.0)
+    assert p.targets.len() == 2
+    assert p.targets[0] == .Web("https://example.com")
+    assert p.targets[1] == .Note("other")
+}
+
+test "tags are links, headings and numbers are not" {
+    let p = lay("a #work/deep b #12 c#no", 600.0)
+    assert p.targets.len() == 1
+    assert p.targets[0] == .Tag("work/deep")
+}
+
+test "task boxes know their place in the note" {
+    let text = "---\ntags: [x]\n---\n[[known]]\n\n- [ ] first\n- [x] done\n"
+    let p = lay(text, 600.0)
+    let found: Vec<u64> = []
+    for t in p.targets { if t is .Task(at) { found.push(at) } }
+    assert found.len() == 2
+    assert text[found[0]..found[0] + 3] == "[ ]"
+    assert text[found[1]..found[1] + 3] == "[x]"
+}
+
+test "nested lists indent and quotes carry a bar" {
+    let p = lay("- a\n  - b\n- c\n\n> q\n", 600.0)
+    let xs: Vec<f32> = []
+    for l in p.lines { if l.kind == .Text { xs.push(l.x) } }
+    assert xs == [26.0, 52.0, 26.0, 18.0]
+    let last = p.lines.len() - 1
+    assert p.lines[last].bars.len() == 1
+}
+
+test "long text wraps inside the column and long words split" {
+    let p = lay("aaaa bbbb cccc dddd\n\neeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 90.0)
+    for l in p.lines { for s in l.segs { assert s.x + s.w <= 90.5 } }
+    assert rows(p)[0] == "aaaa bbbb"
+    assert p.text.contains("aaaa bbbb cccc dddd\n")
+}
+
+test "tables align columns and keep piped links whole" {
+    let p = lay("| Name | Qty |\n|---|---:|\n| [[known\\|K]] | 7 |\n| b | 100 |\n", 600.0)
+    let r = rows(p)
+    assert r.len() == 3
+    assert r[1] == "K|7"
+    // The right edges of the numbers line up.
+    let a = p.lines[1].segs[1].x + p.lines[1].segs[1].w
+    let b = p.lines[2].segs[1].x + p.lines[2].segs[1].w
+    assert a == b
+}
+
+test "a wide table still fits the column" {
+    let long = "word ".repeat(60)
+    let p = lay("| a | b |\n|---|---|\n| x | $long |\n", 400.0)
+    for l in p.lines { for s in l.segs { assert s.x + s.w <= 400.5 } }
+}
+
+test "frontmatter shows as properties" {
+    let p = lay("---\ntitle: Plan\ntags: [a, b]\n---\nbody\n", 600.0)
+    let r = rows(p)
+    assert r[0] == "title|Plan"
+    assert r[1] == "tags|#a|#b"
+    assert p.targets[0] == .Tag("a")
+}
+
+test "source offsets map to heights in order" {
+    let text = "# A\n\none\n\ntwo\n\n```\nx\ny\n```\n\nend"
+    let p = lay(text, 600.0)
+    let last: f32 = -1.0
+    for at in 0..text.len() {
+        let y = p.y_of(at)
+        assert y >= last
+        last = y
+    }
+    assert p.y_of(0) == 0.0
+}
+
+test "odd input never traps" {
+    for text in ["", "\n\n", "[[", "]]", "[[]]", "- ", "> ", "|", "```", "# ", "---\n---\n", "- [ ]", "| a |\n|--|", "\u{e000}\u{2}", "é [[ñ|ü]] #é", "> [!note]\n> hi", "> [!é] x", "1. \n   - \n"] {
+        for w in [60.0f32, 300.0] { assert lay(text, w).h >= 0.0 }
+    }
+}
