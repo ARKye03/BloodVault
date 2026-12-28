@@ -1,0 +1,66 @@
+namespace vault.daily.tests
+
+priv fn at(text: str) -> std.time.DateTime {
+    let t = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => std.time.Timestamp { ns: 0 } }
+    std.time.utc(t)
+}
+
+priv fn day(format: str) -> str { vault.daily.stamp(format, at("2026-03-05T14:07:09Z")) ?? "?" }
+
+test "date formats are written the way the vault asks, or not at all" {
+    assert day("YYYY-MM-DD") == "2026-03-05"
+    assert day("D/M/YY") == "5/3/26"
+    assert day("dddd, MMMM D YYYY") == "Thursday, March 5 2026"
+    assert day("ddd MMM dd") == "Thu Mar Th"
+    assert day("HH:mm:ss h A") == "14:07:09 2 PM"
+    assert day("[Week of] YYYY [Q]Q") == "Week of 2026 Q1"
+    assert day("año? YYYY") == "?"
+    assert day("YYYY-ww") == "?"
+    assert day("[open") == "?"
+}
+
+test "the settings of the vault are read, and a broken one is ignored" {
+    let set = vault.daily.setup("{\"folder\":\"Daily\",\"format\":\"DD-MM-YYYY\",\"template\":\"Templates/Day\"}",
+        "{\"folder\":\"Templates\",\"timeFormat\":\"HH\"}")
+    assert set.folder == "Daily" && set.format == "DD-MM-YYYY" && set.template == "Templates/Day"
+    assert set.templates == "Templates" && set.time_format == "HH" && set.date_format == ""
+    let broken = vault.daily.setup("not json", "{\"folder\": 3}")
+    assert broken.folder == "" && broken.templates == ""
+}
+
+test "the daily note stays inside the vault and in folders as they are spelled" {
+    let now = at("2026-03-05T14:07:09Z")
+    let plain = vault.daily.Setup {}
+    assert vault.daily.path(plain, [], now) == .Some("2026-03-05.md")
+    let set = vault.daily.Setup { folder: "/journal/", format: "YYYY/MM-DD" }
+    assert vault.daily.path(set, ["Journal", "Journal/2026"], now) == .Some("Journal/2026/03-05.md")
+    for bad in ["..", "../out", ".trash", "a/.obsidian", "C:/x"] {
+        assert vault.daily.path(vault.daily.Setup { folder: bad.clone() }, [], now) == .None
+    }
+    assert vault.daily.path(vault.daily.Setup { format: "[../x]" }, [], now) == .None
+}
+
+test "templates fill their names and leave the rest" {
+    let now = at("2026-03-05T14:07:09Z")
+    let got = vault.daily.fill("# {{title}}\n{{date}} {{ time }} {{date:dddd}} {{other}} {{date:ww}} {{", "Plan", "YYYY-MM-DD", "HH:mm", now)
+    assert got == "# Plan\n2026-03-05 14:07 Thursday {{other}} {{date:ww}} {{"
+    let set = vault.daily.Setup { format: "YYYY/DD-MM-YYYY" }
+    assert vault.daily.daily_text(set, "{{title}}|{{date}}", "2026/05-03-2026.md", now) == "05-03-2026|05-03-2026"
+}
+
+test "templates are listed from their folder and Daily is the default one" {
+    let ix = vault.index.build([
+        vault.index.Note.new("Templates/Daily.md", "d"),
+        vault.index.Note.new("Templates/Meeting.md", "m"),
+        vault.index.Note.new("Other.md", "o"),
+    ], ["Templates"])
+    let set = vault.daily.Setup {}
+    assert vault.daily.templates_folder(set, ix.folders) == "Templates"
+    assert vault.daily.hits(ix, "Templates", "").total == 2
+    let found = vault.daily.hits(ix, "Templates", "meet")
+    assert found.total == 1 && ix.notes[found.hits[0].note.to_u64()].name == "Meeting"
+    assert vault.daily.hits(ix, "", "").total == 0
+    assert vault.daily.daily_template(set, ix) is .Some(i) && ix.notes[i].name == "Daily"
+    let chosen = vault.daily.Setup { template: "templates/meeting" }
+    assert vault.daily.daily_template(chosen, ix) is .Some(i) && ix.notes[i].name == "Meeting"
+}
