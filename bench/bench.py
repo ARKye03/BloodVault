@@ -32,6 +32,14 @@ import psutil
 HERE = pathlib.Path(__file__).resolve().parent
 QUERIES = ["greenhouse", "sourdough", "packet loss", "mountain hut", "dovetail"]
 PORT = 9333
+# The port answers the questions below. The rest keep Chromium from slowing Obsidian down
+# when another window covers it.
+ASK = [
+    f"--remote-debugging-port={PORT}",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+]
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -215,12 +223,16 @@ new Promise(done => {
       start ??= performance.now();
       const cache = app.metadataCache;
       const notes = app.vault.getMarkdownFiles ? app.vault.getMarkdownFiles().length : 0;
-      const known = Object.keys(cache.fileCache || {}).filter(p => p.endsWith('.md') && cache.fileCache[p].hash).length;
-      const linked = Object.keys(cache.resolvedLinks || {}).length;
-      if (notes >= COUNT && known >= COUNT && linked >= COUNT && !(cache.inProgressTaskCount > 0))
-        return done({ms: performance.now() - start, notes, known, linked});
+      // Cheap checks first: this runs on the same thread that does the indexing.
+      if (notes >= COUNT && !(cache.inProgressTaskCount > 0)) {
+        const linked = Object.keys(cache.resolvedLinks || {}).length;
+        if (linked >= COUNT) {
+          const known = Object.keys(cache.fileCache).filter(p => p.endsWith('.md') && cache.fileCache[p].hash).length;
+          if (known >= COUNT) return done({ms: performance.now() - start, notes, known, linked, shown: document.visibilityState});
+        }
+      }
     }
-    setTimeout(look, 5);
+    setTimeout(look, 20);
   };
   look();
 })
@@ -241,9 +253,9 @@ SEARCH = """
   v.startSearch();
   while (v.dom.working || v.dom.resultDomLookup.size === 0) {
     if (performance.now() - t > 20000) break;
-    await new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
+    await new Promise(r => setTimeout(r, 4));
   }
-  return {ms: performance.now() - t, matches: v.dom.resultDomLookup.size};
+  return {ms: performance.now() - t, matches: v.dom.resultDomLookup.size, shown: document.visibilityState};
 })()
 """
 
@@ -301,25 +313,27 @@ def part_index(ctx, emit):
         emit(part="index", app="BloodVault", run=run, **bench_cli(ctx)[0])
     for run in range(1, ctx.runs + 1):
         profile = ctx.work / f"index-{run}"
-        app = obsidian(ctx.obsidian, ctx.vault, profile).launch(f"--remote-debugging-port={PORT}")
+        app = obsidian(ctx.obsidian, ctx.vault, profile).launch(*ASK)
         got = Page().js(WAIT_INDEX.replace("COUNT", str(ctx.notes)))
-        emit(part="index", app="Obsidian", run=run, notes=got["notes"], index_ms=round(got["ms"], 1))
+        emit(part="index", app="Obsidian", run=run, notes=got["notes"], index_ms=round(got["ms"], 1), page=got["shown"])
         app.stop()
 
 
 def part_search(ctx, emit):
     for line in bench_cli(ctx, *QUERIES)[1:]:
         emit(part="search", app="BloodVault", **line)
-    app = obsidian(ctx.obsidian, ctx.vault, ctx.profile).launch(f"--remote-debugging-port={PORT}")
-    page = Page()
-    page.js(WAIT_INDEX.replace("COUNT", str(ctx.notes)))
-    time.sleep(5)
-    page.js(SEARCH.replace("QUERY", json.dumps("warm up basil")))
-    for q in QUERIES:
-        for _ in range(5):
-            got = page.js(SEARCH.replace("QUERY", json.dumps(q)))
-            emit(part="search", app="Obsidian", query=q, matches=got["matches"], ms=round(got["ms"], 2))
-    app.stop()
+    app = obsidian(ctx.obsidian, ctx.vault, ctx.profile).launch(*ASK)
+    try:
+        page = Page()
+        page.js(WAIT_INDEX.replace("COUNT", str(ctx.notes)))
+        time.sleep(5)
+        page.js(SEARCH.replace("QUERY", json.dumps("warm up basil")))
+        for q in QUERIES:
+            for _ in range(5):
+                got = page.js(SEARCH.replace("QUERY", json.dumps(q)))
+                emit(part="search", app="Obsidian", query=q, matches=got["matches"], ms=round(got["ms"], 2), page=got["shown"])
+    finally:
+        app.stop()
 
 
 def machine(ctx):
