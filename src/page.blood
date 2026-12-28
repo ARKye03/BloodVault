@@ -158,8 +158,8 @@ priv fn Fonts.sum(mut f: Fonts, text: str, from: u64, to: u64, look: Look) -> f3
 }
 
 /// Where each byte of `text` begins in a run `w` wide. Adding letters one by one ignores
-/// kerning, so the result is stretched to the measured width.
-priv fn Fonts.stops(mut f: Fonts, text: str, look: Look, w: f32) -> Vec<f32> needs { Metrics } {
+/// kerning, so the result is stretched to the measured width. With `w` 0 it is left as added.
+pub fn Fonts.stops(mut f: Fonts, text: str, look: Look, w: f32) -> Vec<f32> needs { Metrics } {
     let out: Vec<f32> = Vec.filled(text.len() + 1, 0.0)
     let x: f32 = 0.0
     let i: u64 = 0
@@ -170,7 +170,7 @@ priv fn Fonts.stops(mut f: Fonts, text: str, look: Look, w: f32) -> Vec<f32> nee
         i += d.len
     }
     out[text.len()] = x
-    if x > 0.0 { for k in 0..out.len() { out[k] *= w / x } }
+    if x > 0.0 && w > 0.0 { for k in 0..out.len() { out[k] *= w / x } }
     out
 }
 
@@ -602,7 +602,7 @@ priv fn Flow.picture(mut f: Flow, name: str, asked: f32, shot: Option<Shot>, mut
     }
 }
 
-priv fn heading_size(level: u64) -> (f32, f32) {
+pub fn heading_size(level: u64) -> (f32, f32) {
     match level {
         1 => (28.0, 38.0)
         2 => (22.0, 32.0)
