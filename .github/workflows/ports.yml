@@ -41,6 +41,7 @@ jobs:
           echo "WGPU_LIB=$prefix/lib/libwgpu_native.so" >> "$GITHUB_ENV"
       - name: Build
         run: |
+          blood pkg fetch
           blood build -o dist/bloodvault
           cp "$WGPU_LIB" dist/
       - name: Test
@@ -71,7 +72,9 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode_16.4.app
       - uses: anomalyco/blood/.github/actions/setup-blood@11baf5341b77ca33f3b8c3b06b41556ec37f63e9
       - name: Build
-        run: blood build -o dist/bloodvault
+        run: |
+          blood pkg fetch
+          blood build -o dist/bloodvault
       - name: Test
         run: blood test src
       - name: Open a window and take a picture of it
