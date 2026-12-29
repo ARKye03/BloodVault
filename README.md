@@ -9,7 +9,7 @@
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
 
-A native Windows app for folders of Markdown notes, written in [Blood](https://github.com/anomalyco/blood). It opens an Obsidian vault as it is: plain `.md` files, `[[wikilinks]]`, `#tags` and YAML frontmatter. One executable, no browser engine, no account.
+A native app for folders of Markdown notes, written in [Blood](https://github.com/anomalyco/blood). It opens an Obsidian vault as it is: plain `.md` files, `[[wikilinks]]`, `#tags` and YAML frontmatter. One executable, no browser engine, no account.
 
 ![A note with its backlinks and tags](docs/vault.png)
 
@@ -98,6 +98,8 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. There is no installer. It needs 64-bit Windows and nothing else installed. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
 
+The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and macOS (Apple Silicon, 15 or newer, not signed). They are experimental: CI builds them and they pass the tests, but nobody has used them by hand yet. Each one has a `README.txt` with how to run it. On Linux the folder picker and web links do not work yet, so give the folder on the command line.
+
 ## Build
 
 You need Blood 0.0.25, and Clang and LLD 22 for the native part of its UI package.
@@ -158,7 +160,7 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
 - Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
 - The graph draws up to a few thousand links one by one. In a larger vault it draws a sample of them, and all the links of the point under the pointer.
-- Windows x64 only. The source has no Windows code of its own, but `ui` in Blood 0.0.25 needs Wayland, FreeType and `wgpu-native` headers from a Linux machine, so the cross build from Windows stops at `include directory /usr/include/freetype2 resolves outside package root`. A Linux build has not been tried.
+- Windows x64 is the build in daily use. The Linux and macOS builds are experimental.
 - Blood itself is before 1.0 and calls its Windows UI experimental.
 
 ## License
