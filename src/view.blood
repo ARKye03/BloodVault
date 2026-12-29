@@ -899,6 +899,15 @@ priv fn chart(th: Look, mut v: ui.View<vault.app.Msg>, d: vault.flow.Drawing, x:
             let _ = v.paint_text(word.text, ui.PaintText { at, color: chart_ink(th, word.ink), font: ui.Font.sized(size, word.face) })
         }
     }
+    if d.over.is_empty() { return }
+    v.col_ix(299999, ui.Box { w: fixed(x + d.w), h: fixed(h), pad: ui.Insets { left: x, top: 4.0 } }) { mut v =>
+        v.canvas("over", ui.Size { w: d.w, h: d.h }, { mut c, _t =>
+            for i in 0..std.num.min(d.over.len(), STROKES_A_CANVAS) {
+                let s = d.over[i]
+                c.line(ui.canvas.Pt.new(s.x0, s.y0), ui.canvas.Pt.new(s.x1, s.y1), ui.canvas.StrokeStyle { width: s.width, ink: chart_ink(th, s.ink), caps: 3 })
+            }
+        })
+    }
 }
 
 /// An invisible button over link `link` of the page.

@@ -61,6 +61,8 @@ pub struct Drawing {
     pub strokes: Vec<Stroke> = []
     pub tris: Vec<Tri> = []
     pub words: Vec<Word> = []
+    /// Lines that go over the rectangles, as a chart's line goes over its bars.
+    pub over: Vec<Stroke> = []
 }
 
 // Reading the text.

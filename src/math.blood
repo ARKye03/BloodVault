@@ -348,7 +348,7 @@ priv fn row(atoms: Vec<Atom>, size: f32) -> Laid needs { vault.page.Metrics } {
             .Sym { text, italic, space } => {
                 let large = text == "∑" || text == "∏" || text == "∫" || text == "∮"
                 let pt = if large { size * 1.5 } else { size }
-                let face: u8 = if italic && text.len() == 1 { vault.page.ITALIC } else { vault.page.BODY }
+                let face: u8 = if italic { vault.page.ITALIC } else { vault.page.BODY }
                 let w = vault.page.Metrics.width(text, face, pt)
                 // A sign at the start of a row is not between two things.
                 let pad = if space && !first { size * 0.28 } else { 0.0 }

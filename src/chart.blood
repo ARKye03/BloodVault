@@ -164,7 +164,8 @@ priv fn pie(data: Data, width: f32) -> Option<vault.flow.Drawing> needs { vault.
         let steps = (sweep / 0.06).to_u64() + 1
         for k in 0..steps {
             let a = start + sweep * k.to_f32() / steps.to_f32()
-            let b = start + sweep * (k + 1).to_f32() / steps.to_f32()
+            // A hair past the next one, so no seam shows between them.
+            let b = start + sweep * (k + 1).to_f32() / steps.to_f32() + (if k + 1 < steps { 0.012 } else { 0.004 })
             d.tris.push(vault.flow.Tri { ax: cx, ay: cy, bx: cx + r * std.f32.cos(a), by: cy + r * std.f32.sin(a), cx: cx + r * std.f32.cos(b), cy: cy + r * std.f32.sin(b), ink: series_ink(i) })
         }
         start += sweep
@@ -232,7 +233,7 @@ priv fn xy(data: Data, width: f32) -> Option<vault.flow.Drawing> needs { vault.p
             for k in 0..data.series[i].values.len() {
                 let x = left + slot * (k.to_f32() + 0.5)
                 let y = base - std.num.max(std.num.min((data.series[i].values[k] - low) * scale, PLOT_H), 0.0)
-                if k > 0 { d.strokes.push(vault.flow.Stroke { x0: px, y0: py, x1: x, y1: y, width: 2.5, ink: series_ink(i) }) }
+                if k > 0 { d.over.push(vault.flow.Stroke { x0: px, y0: py, x1: x, y1: y, width: 2.5, ink: series_ink(i) }) }
                 d.rects.push(vault.flow.Rect { x: x - 3.5, y: y - 3.5, w: 7.0, h: 7.0, radius: 3.5, ink: series_ink(i) })
                 px = x
                 py = y
