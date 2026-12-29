@@ -279,6 +279,7 @@ pub struct State {
     pub index_ms: f64 = 0.0
     pub search_ms: Option<f64> = .None
     pub ram_mb: u64 = 0
+    pub date_key: str = ""
     pub skipped: u64 = 0
     pub tabs: Vec<Tab> = []
     pub active: u64 = 0
@@ -540,9 +541,9 @@ priv fn State.visit(mut s: State, path: str) {
     let at = s.past_at
     if at < s.past.len() && s.past[at] == path { return }
     // A new visit drops whatever Forward could still reach.
-    while s.past.len() > at + 1 { let _ = s.past.pop() catch { NotFound {} => "" } }
+    while s.past.len() > at + 1 { let _ = s.past.pop() catch { NotFound {} => break } }
     s.past.push(path.clone())
-    if s.past.len() > 200 { let _ = s.past.remove(0) catch { NotFound {} => "" } }
+    if s.past.len() > 200 { let _ = s.past.remove(0) catch { NotFound {} => return } }
     s.past_at = s.past.len() - 1
 }
 
@@ -588,7 +589,7 @@ pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, 
         s.active = 0
     } else if fresh || s.tabs[s.active].dirty {
         s.active += 1
-        s.tabs.insert(s.active, move t) catch { NotFound {} => {} }
+        s.tabs.insert(s.active, move t) catch { NotFound {} => { s.active -= 1; return } }
     } else { s.tabs[s.active] = move t }
     if visit { s.visit(path) }
 }
@@ -798,6 +799,8 @@ priv fn State.follow(mut s: State, at: u32, fresh: bool) {
         .Tag(name) => s.filter_by(name)
         .Web(url) => s.jobs.push(.Url(url))
         .Task(at) => s.toggle_task(at)
+        .Result(path) => s.open(path, fresh, .None, true)
+        .Tick { path, line, text } => s.jobs.push(.Tick { path, line, text })
         .Note(name) => s.go(name, fresh)
     }
 }
@@ -1926,7 +1929,12 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
         if s.tabs[i].page_key != key {
             let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
             let folder = vault.path.folder(s.tabs[i].path)
-            let page = vault.page.build_with(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
+            let text = s.tabs[i].buf.text
+            let page = if text.contains("```") || text.contains("~~~") {
+                vault.page.render(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) }, s.ix, s.date_key, s.skipped)
+            } else if text.contains("!") {
+                vault.page.build_with(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
+            } else { vault.page.build(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }) }
             s.tabs[i].words = count_words(page.text)
             // Offsets into the old page mean nothing in a new one.
             if page.text != s.tabs[i].page.text { s.tabs[i].picked = (0, 0); s.tabs[i].picking = false }

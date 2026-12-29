@@ -105,6 +105,8 @@ pub enum Target {
     Tag { name: str }
     /// The `[` of a task box, as a byte offset in the note.
     Task { at: u64 }
+    Result { path: str }
+    Tick { path: str, line: u32, text: str }
 }
 
 pub struct Page {
@@ -895,7 +897,7 @@ priv fn Flow.props(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
                 let name = p.key.clone()
                 let key_look = Look { size: 13.0, ink: .Muted }
                 let w = Metrics.width(name, BODY, 13.0)
-                segs.insert(0, Seg { x: 0.0, y: 0.0, w, text: move name, look: key_look, at: 0, xs: [] }) catch { NotFound {} => {} }
+                segs.insert(0, Seg { x: 0.0, y: 0.0, w, text: move name, look: key_look, at: 0, xs: [] }) catch { NotFound {} => continue }
             }
             first = false
             seat(mut segs, 24.0, 13.0)
@@ -930,6 +932,10 @@ pub fn build(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool) -> P
 
 /// [[build]] that also draws the pictures `shot` has ready.
 pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>) -> Page needs { Metrics } {
+    render(text, width, mut fonts, known, shot, vault.index.build([], []), "", 0)
+}
+
+pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>, ix: vault.index.Index, today: str, skipped: u64) -> Page needs { Metrics } {
     let f = Flow { right: width }
     let base = vault.scan.body_start(text)
     if base > 0 { f.props(text, mut fonts) }
@@ -1022,7 +1028,14 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                     f.want(14.0)
                     let source = unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner)
                     let lang = std.text.from_utf8_lossy(info.slice(batch.text))
-                    if !(std.text.eq_ignore_ascii_case(lang.trim(), "mermaid") && f.chart(source, mut fonts)) {
+                    if std.text.eq_ignore_ascii_case(lang.trim(), "dataview") {
+                        let q = vault.dql.run(ix, source, today, skipped)
+                        if !q.error.is_empty() { f.code(source, mut fonts); f.notice(q.error, mut fonts) }
+                        else { f.results(ix, q, mut fonts) }
+                    } else if std.text.eq_ignore_ascii_case(lang.trim(), "dataviewjs") {
+                        f.code(source, mut fonts)
+                        f.notice("DataviewJS is not run", mut fonts)
+                    } else if !(std.text.eq_ignore_ascii_case(lang.trim(), "mermaid") && f.chart(source, mut fonts)) {
                         f.code(source, mut fonts, lang.trim())
                     }
                     f.gap = 14.0
@@ -1140,4 +1153,57 @@ pub fn Page.y_of(p: Page, at: u64) -> f32 {
     let bottom = p.lines[lo].y + p.lines[lo].h
     if end <= p.lines[lo].src || at <= p.lines[lo].src { return top }
     top + (bottom - top) * (at - p.lines[lo].src).to_f32() / (end - p.lines[lo].src).to_f32()
+}
+
+priv fn Flow.notice(mut f: Flow, message: str, mut fonts: Fonts) needs { Metrics } {
+    f.text([Piece { text: message.clone(), look: Look { ink: .Muted, size: CELL_PT } }], BODY_H, CELL_PT, mut fonts)
+}
+
+/// Result text is data. Never feed it back through the Markdown parser.
+priv fn Flow.results(mut f: Flow, ix: vault.index.Index, q: vault.dql.Results, mut fonts: Fonts) needs { Metrics } {
+    let table = !q.headings.is_empty()
+    let widths: Vec<f32> = []
+    let aligns: Vec<md.Align> = []
+    if table {
+        let head: Vec<Vec<Piece>> = []
+        for title in q.headings {
+            head.push([Piece { text: title.clone(), look: Look { face: SEMIBOLD, size: CELL_PT, ink: .Strong } }])
+            widths.push((f.right - f.left) / q.headings.len().to_f32())
+            aligns.push(.Left)
+        }
+        let (h, segs) = set_cells(head, widths, aligns, mut fonts)
+        f.push(.Row { head: true, odd: false, last: q.rows.is_empty() }, h, move segs, false)
+    }
+    if q.rows.is_empty() { f.notice("No matches", mut fonts); return }
+    for i in 0..q.rows.len() {
+        let r = q.rows[i]
+        let note = ix.notes[r.id.to_u64()]
+        let link = add_target(mut f.page.targets, .Result(note.path.clone()))
+        let jump = Look { size: CELL_PT, link, ink: .Link }
+        let cells: Vec<Vec<Piece>> = []
+        let pieces: Vec<Piece> = []
+        for k in 0..r.cells.len() {
+            let look = if q.links[k] { jump } else { Look { size: CELL_PT } }
+            let part = Piece { text: r.cells[k].clone(), look }
+            if table { cells.push([move part]) } else {
+                if k > 0 { pieces.push(Piece { text: "   ", look: Look {} }) }
+                pieces.push(move part)
+            }
+        }
+        if table {
+            let (h, segs) = set_cells(cells, widths, aligns, mut fonts)
+            f.push(.Row { head: false, odd: i % 2 == 0, last: i + 1 == q.rows.len() }, h, move segs, false)
+        } else {
+            let x = f.left
+            f.left += STEP
+            if !r.task.is_empty() {
+                let tick = add_target(mut f.page.targets, .Tick { path: note.path.clone(), line: r.line, text: r.task.clone() })
+                f.mark = .Task { x, done: r.done, link: tick }
+                pieces.push(Piece { text: vault.tasks.shown(r.task), look: Look { ink: if r.done { .Muted } else { .Body } } })
+                pieces.push(Piece { text: "   ${note.name}", look: jump })
+            } else { f.mark = .Bullet { x } }
+            f.text(pieces, BODY_H, BODY_PT, mut fonts)
+            f.left = x
+        }
+    }
 }
