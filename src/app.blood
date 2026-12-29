@@ -119,6 +119,10 @@ pub enum Msg {
     NameOk
     Answer { choice: Choice }
     Edit { op: Op }
+    BoardPress { x: f32, y: f32 }
+    BoardMove { x: f32, y: f32 }
+    BoardDrop { x: f32, y: f32 }
+    BoardScroll { dx: f32, dy: f32 }
     ToggleGraph
     ToggleTasks
     TasksShowDone
@@ -232,6 +236,8 @@ pub struct Action {
 }
 
 pub struct Tab {
+    pub board: Option<vault.kanban.Board> = .None
+    priv board_key: u64 = 0
     pub path: str
     pub buf: vault.edit.Buffer
     pub saved: str
@@ -1383,6 +1389,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NameOk => s.name_ok()
         .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
         .Edit(op) => s.edit(op)
+        .BoardPress { x, y } => s.board_input(.BoardPress { x, y })
+        .BoardMove { x, y } => s.board_input(.BoardMove { x, y })
+        .BoardDrop { x, y } => s.board_input(.BoardDrop { x, y })
+        .BoardScroll { dx, dy } => s.board_input(.BoardScroll { dx, dy })
         .ToggleGraph => s.toggle_graph()
         .ToggleTasks => s.toggle_tasks()
         .TasksShowDone => s.show_done()
@@ -1947,6 +1957,22 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     let i = s.active
     let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
     let p = s.panes()
+    if s.tabs[i].mode == .Read {
+        if s.tabs[i].board_key != s.tabs[i].buf.rev + 1 {
+            let fresh = vault.kanban.read(s.tabs[i].buf.text)
+            let old = std.mem.replace(mut s.tabs[i].board, .None)
+            if move fresh is .Some(b) {
+                if old is .Some(last) { b.first = last.first; b.y = last.y }
+                s.tabs[i].board = .Some(move b)
+            }
+            s.tabs[i].board_key = s.tabs[i].buf.rev + 1
+            changed = true
+        }
+        if s.tabs[i].board is .Some(_) && s.find is .None {
+            s.board_input(.BoardScroll { dx: 0.0, dy: 0.0 })
+            return changed
+        }
+    }
     let cols = cols_for(s)
     let moved = false
     if p.edit > 0.0 { s.tabs[i].rewrap(cols) }
@@ -2026,4 +2052,50 @@ priv fn count_words(text: str) -> u64 {
         inside = !gap
     }
     n
+}
+
+priv fn State.board_input(mut s: State, move event: Msg) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    if s.tabs[i].mode != .Read || s.tabs[i].board_key != s.tabs[i].buf.rev + 1 { return }
+    let p = s.panes()
+    let open = std.mem.replace(mut s.tabs[i].board, .None)
+    if move open is .Some(b) {
+        let save = false
+        match move event {
+            .BoardScroll { dx, dy } => b.scroll(p.read, p.h, dx, dy)
+            .BoardPress { x, y } => if !s.tabs[i].read_only && !s.tabs[i].held {
+                b.held = .None
+                if b.point(p.read, x, y) is .Some((lane, k)) && k < b.lanes[lane].cards.len() {
+                    let width = p.read / b.visible(p.read).to_f32()
+                    let cx = x - (lane - b.first).to_f32() * width
+                    let cy = y + b.y - vault.kanban.TOP - k.to_f32() * vault.kanban.HEIGHT
+                    if cx >= 18.0 && cx < 43.0 && cy > 9.0 && cy < 35.0 {
+                        let at = b.lanes[lane].cards[k].box
+                        let c = s.tabs[i].buf.text.byte(at + 1)
+                        if c == ' ' || c == 'x' || c == 'X' { s.tabs[i].flip(at); save = true }
+                    } else { b.held = .Some((lane, k)); b.x = x; b.pointer = y }
+                }
+            }
+            .BoardMove { x, y } => {
+                b.x = x
+                b.pointer = y
+                if b.held is .Some(_) && (x < 12.0 || x > p.read - 12.0) { b.scroll(p.read, p.h, x - p.read / 2.0, 0.0) }
+            }
+            .BoardDrop { x, y } => {
+                if b.held is .Some((lane, k)) && y < p.h && b.point(p.read, x, y + vault.kanban.HEIGHT / 2.0) is .Some((dest, slot)) {
+                    if b.reorder(s.tabs[i].buf.text, lane, k, dest, slot) is .Some(text) {
+                        let n = s.tabs[i].buf.text.len()
+                        s.tabs[i].buf.replace(0, n, text)
+                        s.tabs[i].touch()
+                        save = true
+                    }
+                }
+                b.held = .None
+            }
+            _ => {}
+        }
+        s.tabs[i].board = .Some(move b)
+        if save { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) }
+    }
 }

@@ -422,7 +422,9 @@ priv fn center(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                 if p.edit > 0.0 {
                     if s.tabs[s.active].mode == .Write { writer(th, s, mut v, p.edit, p.h) } else { editor(th, s, mut v, p.edit, p.h) }
                 }
-                if p.read > 0.0 { preview(th, s, mut v, p.read, p.h, p.edit > 0.0) }
+                if s.tabs[s.active].mode == .Read && s.find is .None && s.tabs[s.active].board is .Some(b) {
+                    board(th, b, mut v, p.read, p.h)
+                } else if p.read > 0.0 { preview(th, s, mut v, p.read, p.h, p.edit > 0.0) }
             }
         }
     }
@@ -1480,7 +1482,9 @@ priv fn status(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         let right = s.w - 16.0
         if !s.tabs.is_empty() {
             let t = s.active
-            let label = if s.tabs[t].mode == .Read { "${grouped(s.tabs[t].words)} words" } else {
+            let label = if s.tabs[t].mode == .Read && s.tabs[t].board is .Some(b) && s.find is .None {
+                if b.lanes.len() > b.visible(s.panes().read) { "Shift + wheel for more columns" } else { "Drag cards to move them" }
+            } else if s.tabs[t].mode == .Read { "${grouped(s.tabs[t].words)} words" } else {
                 let (from, _to) = vault.edit.line_bounds(s.tabs[t].buf.text, s.tabs[t].buf.caret)
                 let line = std.bytes.count_byte(s.tabs[t].buf.text[0..from], '\n') + 1
                 "Ln $line, Col ${vault.edit.cols_between(s.tabs[t].buf.text, from, s.tabs[t].buf.caret) + 1}"
@@ -1827,4 +1831,68 @@ priv fn calendar(th: Look, s: vault.app.State, day: std.time.DateTime, mut v: ui
         v.on_click(.Idle)
     }
     v.on_click(.Escape)
+}
+
+priv fn board(th: Look, b: vault.kanban.Board, mut v: ui.View<vault.app.Msg>, w: f32, h: f32) {
+    let style = v.style(ui.Style { clip_children: true, bg: .Some(rgb(th.page)) })
+    let visible = b.visible(w)
+    let width = w / visible.to_f32()
+    let step = vault.kanban.HEIGHT
+    let top = vault.kanban.TOP
+    let first = (b.y / step).to_u64()
+    let target = b.point(w, b.x, b.pointer + step / 2.0)
+    v.row("board", box_of(w, h, style)) { mut v =>
+        for col in 0..visible {
+            let id = col + b.first
+            if id >= b.lanes.len() { break }
+            let lane = b.lanes[id]
+            let x = col.to_f32() * width
+            let count = lane.cards.len()
+            fill(mut v, x + 5.0, 6.0, width - 10.0, h - 16.0, rgb(th.back), 10.0)
+            let end = std.num.min(count, first + (h / step).to_u64() + 2)
+            if first < end {
+                for k in first..end {
+                    let c = lane.cards[k]
+                    let y = top + k.to_f32() * step - b.y
+                    let held = b.held == .Some((id,k))
+                    fill(mut v, x + 13.0, y, width - 26.0, step - 9.0, rgb(if held { th.raised } else { th.surface }), 7.0)
+                    if y < top - 8.0 { continue }
+                    let ink = if c.done { th.muted } else { th.text }
+                    let label = vault.tasks.shown(c.text)
+                    let line = fit(mut v, label, width - 74.0, 14.0, 0)
+                    let lead = if line != label && line.len() >= 3 { line[0..line.len() - 3].clone() } else { line.clone() }
+                    put(mut v, lead, x + 47.0, y + 22.0, width - 70.0, 14.0, 0, ink)
+                    if line != label && line.len() >= 3 {
+                        let rest = label[line.len() - 3..label.len()].trim()
+                        let tail = fit(mut v, rest, width - 74.0, 14.0, 0)
+                        put(mut v, tail, x + 47.0, y + 44.0, width - 70.0, 14.0, 0, ink)
+                    }
+                    let at = ui.Rect.new(x + 24.0, y + 15.0, 14.0, 14.0)
+                    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(if c.done { th.red } else { th.page }), radius: 4.0, border_w: 1.0, border_color: rgb(if c.done { th.red } else { th.boxed }) })
+                    if c.done { put(mut v, "\u{2713}", x + 26.0, y + 22.0, 13.0, 11.0, 3, 0xffffff) }
+                }
+            }
+            if b.held is .Some(_) && target is .Some((dest, slot)) && dest == id {
+                fill(mut v, x + 15.0, top + std.num.min(slot, count).to_f32() * step - b.y - 5.0, width - 30.0, 3.0, rgb(th.red), 1.0)
+            }
+            fill(mut v, x + 5.0, 0.0, width - 10.0, top - 6.0, rgb(th.back))
+            let title = fit(mut v, lane.title, width - 72.0, 15.0, 1)
+            put(mut v, title, x + 19.0, 27.0, width - 66.0, 15.0, 1, th.text)
+            put(mut v, "$count", x + width - 41.0, 27.0, 31.0, 13.0, 0, th.muted)
+        }
+        if b.held is .Some((id,k)) {
+            fill(mut v, b.x + 4.0, b.pointer, width - 28.0, 44.0, rgb(th.raised), 7.0)
+            let name = fit(mut v, b.lanes[id].cards[k].text, width - 54.0, 14.0, 0)
+            put(mut v, name, b.x + 17.0, b.pointer + 22.0, width - 54.0, 14.0, 0, th.text)
+        }
+    }
+    let dragging = b.held is .Some(_)
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks: _ } => .Send(.BoardPress { x: e.x, y: e.y })
+        .Move => if dragging { .Send(.BoardMove { x: e.x, y: e.y }) } else { .Pass }
+        .Up { button: .Left } => .Send(.BoardDrop { x: e.x, y: e.y })
+        .Cancel => .Send(.BoardDrop { x: -1.0, y: -1.0 })
+        .Wheel { dx, dy, precise: _ } => if e.mods.shift { .Send(.BoardScroll { dx: dy, dy: 0.0 }) } else { .Send(.BoardScroll { dx, dy }) }
+        _ => .Pass
+    } }
 }

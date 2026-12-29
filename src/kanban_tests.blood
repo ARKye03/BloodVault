@@ -1,0 +1,19 @@
+namespace vault.kanban.tests
+
+test "moving a multiline card there and back preserves every byte including settings" {
+    let text = "---\r\nkanban-plugin: board\r\nextra: ñ\r\n---\r\n\r\n## One\r\n\r\n- [ ] First  \r\n\tchild\r\n- [x] Two\r\n\r\n## Later\r\n\r\n- [ ] Third\r\n\r\n***\r\n## Archive\r\n- [x] Old\r\n%% kanban:settings\r\n~~~\r\n{}\r\n~~~\r\n%%"
+    let b = vault.kanban.read(text) ?? vault.kanban.Board {}
+    assert b.lanes.len() == 2
+    let moved = b.reorder(text, 0, 0, 1, 1) ?? ""
+    assert moved.contains("Third\r\n- [ ] First  \r\n\tchild\r\n")
+    let again = vault.kanban.read(moved) ?? vault.kanban.Board {}
+    assert again.reorder(moved, 1, 1, 0, 0) == .Some(text.clone())
+    assert b.reorder(text, 0, 0, 0, 1) is .None
+    assert vault.kanban.read("## Not a board\n- [ ] item") is .None
+}
+
+test "a card can move into an empty lane without a trailing newline" {
+    let text = "---\nkanban-plugin: basic\n---\n## A\n- [ ] Walk\n## B"
+    let b = vault.kanban.read(text) ?? vault.kanban.Board {}
+    assert (b.reorder(text, 0, 0, 1, 0) ?? "").ends_with("## B\n- [ ] Walk\n")
+}
