@@ -7,6 +7,7 @@ priv const TIME_FORMAT: str = "HH:mm"
 
 /// What the two settings files say. Empty means they did not say.
 pub struct Setup {
+    pub start: u64 = 1
     pub folder: str = ""
     pub format: str = ""
     /// Note a new daily note starts from.
@@ -197,4 +198,36 @@ pub fn daily_text(set: Setup, template: str, rel: str, now: std.time.DateTime) -
 /// The text to insert into the note at `rel`, from `template`.
 pub fn inserted_text(set: Setup, template: str, rel: str, now: std.time.DateTime) -> str {
     fill(template, vault.path.stem(rel), or(set.date_format, FORMAT), or(set.time_format, TIME_FORMAT), now)
+}
+
+@derive(std.Json)
+priv struct Period { enabled: bool, folder: str = "", format: str = "", template: str = "" }
+@derive(std.Json)
+priv struct Periodic { daily: Period }
+
+pub fn Setup.calendar(mut set: Setup, calendar: str, periodic: str) {
+    let start = std.text.lower(field(calendar, "weekStart"))
+    let days: Vec<str> = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"]
+    for i in 0..days.len() { if start == days[i] { set.start = i } }
+    let data: Periodic = std.json.decode(periodic) catch { std.json.Bad { .. } => return }
+    if data.daily.enabled {
+        set.folder = data.daily.folder
+        set.format = data.daily.format
+        set.template = data.daily.template
+    }
+}
+
+pub fn shift(at: std.time.DateTime, days: i64) -> std.time.DateTime {
+    std.time.DateTime { date: std.time.add_days(at.date, days), time: at.time }
+}
+
+pub fn first(at: std.time.DateTime, by: i64) -> std.time.DateTime {
+    let day = shift(at, 1 - at.date.day.to_i64())
+    let next = if by < 0 { shift(day, -1) } else if by > 0 { shift(day, 32) } else { day }
+    shift(next, 1 - next.date.day.to_i64())
+}
+
+pub fn offset(day: std.time.DateTime, start: u64) -> u64 {
+    // The epoch was a Thursday.
+    ((std.time.days_from_civil(day.date) + 4 - start.to_i64()) % 7 + 7).to_u64() % 7
 }

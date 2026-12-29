@@ -64,3 +64,13 @@ test "templates are listed from their folder and Daily is the default one" {
     let chosen = vault.daily.Setup { template: "templates/meeting" }
     assert vault.daily.daily_template(chosen, ix) is .Some(i) && ix.notes[i].name == "Meeting"
 }
+
+test "calendar respects the first weekday, leap days and periodic overrides" {
+    let set = vault.daily.Setup {}
+    set.calendar("{\"weekStart\":\"sunday\"}", "{\"daily\":{\"enabled\":true,\"folder\":\"Log\",\"format\":\"YYYY/MM/DD\",\"template\":\"T\"},\"weekly\":{}}")
+    let march = at("2024-03-10T00:00:00Z")
+    let feb = vault.daily.first(march, -1)
+    assert vault.daily.offset(feb, set.start) == 4
+    assert vault.daily.path(set, [], vault.daily.shift(feb, 28)) == .Some("Log/2024/02/29.md")
+    assert vault.daily.first(feb, 1) == vault.daily.first(march, 0)
+}

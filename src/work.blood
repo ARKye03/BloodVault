@@ -229,6 +229,7 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys
 pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
     if clock(mut s) is .Some(now) {
+        s.now = .Some(now)
         let date = "${now.date}"
         if s.date_key != date { s.date_key = date; s.ix_rev += 1 }
     }
@@ -400,7 +401,9 @@ priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
 /// The daily note and template settings Obsidian keeps in the vault. They are only read.
 priv fn settings(root: str) -> vault.daily.Setup needs { std.sys.Fs } {
     let daily = vault.disk.setting(root, ".obsidian/daily-notes.json")
-    vault.daily.setup(daily, vault.disk.setting(root, ".obsidian/templates.json"))
+    let set = vault.daily.setup(daily, vault.disk.setting(root, ".obsidian/templates.json"))
+    set.calendar(vault.disk.setting(root, ".obsidian/plugins/calendar/data.json"), vault.disk.setting(root, ".obsidian/plugins/periodic-notes/data.json"))
+    set
 }
 
 /// The date and time here.
