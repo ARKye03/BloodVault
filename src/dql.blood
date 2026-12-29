@@ -79,7 +79,11 @@ priv fn Plan.atom(mut p: Plan, source: bool) -> Option<u64> {
     let token = p.next()
     let low = std.text.ascii_lower_str(token)
     if token.is_empty() { return .None }
-    if token.starts_with("\"") { return .Some(p.node(if source { "folder" } else { "literal" }, inner(token, 1))) }
+    if token.starts_with("\"") {
+        let arg = inner(token, 1)
+        if source && arg.ends_with("/") { p.why = "trailing slash in folder"; return .None }
+        return .Some(p.node(if source { "folder" } else { "string" }, arg))
+    }
     if token.starts_with("[[") { return .Some(p.node(if source { "link" } else { "literal" }, vault.scan.link_target(inner(token, 2)))) }
     if source {
         if token.starts_with("#") && token.len() > 1 { return .Some(p.node("tag", low[1..low.len()].clone())) }
@@ -99,8 +103,25 @@ priv fn Plan.atom(mut p: Plan, source: bool) -> Option<u64> {
     if low == "date" && p.eat("(") {
         let d = p.next()
         if !p.eat(")") { return .None }
-        let day = if d == "today" { p.today.clone() } else if d.starts_with("\"") { inner(d, 1) } else { d.clone() }
+        let relative = d == "today" || d == "tomorrow" || d == "yesterday"
+        let day = if relative { p.today.clone() } else if d.starts_with("\"") { inner(d, 1) } else { d.clone() }
         if !iso(day) { p.why = "date($d)"; return .None }
+        let offset: i64 = if d == "tomorrow" { 1 } else if d == "yesterday" { -1 } else { 0 }
+        if p.peek() == "-" || p.peek() == "+" {
+            let neg = p.next() == "-"
+            if !p.eat("dur") || !p.eat("(") { p.why = "date arithmetic"; return .None }
+            let amount = std.num.parse_i64(p.next()) ?? return .None
+            if amount < 0 || amount > 36500 { return .None }
+            let unit = std.text.ascii_lower_str(p.next())
+            if !p.eat(")") { return .None }
+            let scale: i64 = if unit == "day" || unit == "days" { 1 } else if unit == "week" || unit == "weeks" { 7 } else { p.why = "dur($unit)"; return .None }
+            offset += amount * scale * (if neg { -1 } else { 1 })
+        }
+        if offset != 0 {
+            let instant = std.time.parse_rfc3339("${day}T00:00:00Z") catch { std.Malformed { .. } => return .None }
+            let shifted = std.time.add_days(std.time.utc(instant).date, offset)
+            day = "$shifted"
+        }
         return .Some(p.node("literal", day))
     }
     if low == "-" {
@@ -109,6 +130,7 @@ priv fn Plan.atom(mut p: Plan, source: bool) -> Option<u64> {
         return .Some(p.node("literal", "-$num"))
     }
     if one(["true","false","null"], low) || (try { std.num.parse_f64(low)? }).ok() is .Some(_) { return .Some(p.node("literal", low)) }
+    if one(["group","flatten","sort","from","limit","where","and","or","as"], low) { p.why = token; return .None }
     if low.starts_with("file.") {
         if !one(["file.name","file.path","file.folder","file.ext","file.link","file.size","file.tags","file.etags","file.aliases","file.day","file.mtime","file.mday","file.ctime","file.cday","file.outlinks","file.inlinks"], low) {
             p.why = low
@@ -211,7 +233,7 @@ priv fn compare(a: Value, b: Value) -> std.Ordering {
     a.text.cmp(b.text)
 }
 
-priv fn metadata(text: str) -> Vec<vault.scan.Field> {
+priv fn metadata(text: str, page: bool = false) -> Vec<vault.scan.Field> {
     let fields = vault.scan.fields(text)
     if !text.contains("::") { return fields }
     let skip = vault.app.fences(text)
@@ -220,6 +242,7 @@ priv fn metadata(text: str) -> Vec<vault.scan.Field> {
         i += 1
         if i <= skip.len() && skip[i - 1] { continue }
         let rest = line.trim()
+        if page && (rest.starts_with("- [") || rest.starts_with("* [") || rest.starts_with("+ [")) { continue }
         while rest.contains("::") {
             let cut = rest.find("::") ?? break
             let left = rest[0..cut].clone()
@@ -231,7 +254,9 @@ priv fn metadata(text: str) -> Vec<vault.scan.Field> {
                     end = std.bytes.find_byte(rest, cut + 2, rest.len(), pair.byte(1))
                 }
             }
-            fields.push(vault.scan.Field { key: key.replace("**",""), value: rest[cut + 2..end].trim() })
+            let raw = rest[cut + 2..end].trim()
+            if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") { raw = inner(raw, 1) }
+            fields.push(vault.scan.Field { key: key.replace("**",""), value: raw })
             if end >= rest.len() { break }
             rest = rest[end + 1..rest.len()].trim()
         }
@@ -249,7 +274,7 @@ priv fn field(ix: vault.index.Index, fields: Vec<vault.scan.Field>, r: Row, key:
     if key == "file.path" { return val(note.path) }
     if key == "file.folder" { return val(vault.path.folder(note.path)) }
     if key == "file.ext" { return val("md") }
-    if key == "file.size" { return val("${note.text.len()}") }
+    if key == "file.size" { return val("${note.bytes}") }
     if key == "file.ctime" && note.created is .Some(at) { return val("$at") }
     if key == "file.cday" && note.created is .Some(at) { return val("${at.date}") }
     if key == "file.mtime" { return val(note.modified) }
@@ -286,6 +311,15 @@ priv fn field(ix: vault.index.Index, fields: Vec<vault.scan.Field>, r: Row, key:
         if key == "text" { return val(r.task) }
         if key == "line" { return val("${r.line}") }
         if key == "path" { return val(note.path) }
+        if key == "tags" {
+            for t in vault.scan.facts(r.task).tags { add(mut v, "#$t") }
+            return v
+        }
+        if key == "due" && r.task.contains("\u{1f4c5}") {
+            let pos = (r.task.find("\u{1f4c5}") ?? 0) + "\u{1f4c5}".len()
+            let tail = r.task[pos..r.task.len()].trim()
+            if tail.len() >= 10 && tail.is_char_boundary(10) && iso(tail[0..10]) { return val(tail[0..10].clone()) }
+        }
         for f in metadata(r.task) { if std.text.ascii_lower_str(f.key) == key { return val(f.value) } }
     }
     let want = if key == "file.day" { "date" } else { key.clone() }
@@ -307,6 +341,7 @@ priv fn Plan.eval(p: Plan, ix: vault.index.Index, fields: Vec<vault.scan.Field>,
     let s = e.arg
     match e.op {
         "all" => return flag(true)
+        "string" => return val(s)
         "literal" => return if s == "null" { Value { missing: true } } else { val(s) }
         "field" => return field(ix, fields, r, s)
         "folder" => return flag(s.is_empty() || note.path.starts_with("$s/") || note.path == s || note.path == "$s.md")
@@ -377,14 +412,15 @@ pub fn run(ix: vault.index.Index, query: str, today: str = "", skipped: u64 = 0)
         if !truth(p.eval(ix, [], Row { id }, p.source)) { continue }
         let note = ix.notes[i]
         if note.created is .None {
-            for e in p.nodes { if e.arg == "file.ctime" || e.arg == "file.cday" { return Results { error: "Missing creation date: ${note.path}" } } }
+            for e in p.nodes { if e.op == "field" && (e.arg == "file.ctime" || e.arg == "file.cday") { return Results { error: "Missing creation date: ${note.path}" } } }
         }
         if note.modified.is_empty() {
-            for e in p.nodes { if e.arg == "file.mtime" || e.arg == "file.mday" { return Results { error: "Missing modification date: ${note.path}" } } }
+            for e in p.nodes { if e.op == "field" && (e.arg == "file.mtime" || e.arg == "file.mday") { return Results { error: "Missing modification date: ${note.path}" } } }
         }
-        let fields: Vec<vault.scan.Field> = if p.metadata { metadata(note.text) } else { [] }
+        let fields: Vec<vault.scan.Field> = if p.metadata { metadata(note.text, true) } else { [] }
         if p.kind == "task" {
-            for t in vault.tasks.of(note.text) {
+            let tasks = vault.tasks.scan(note.text, true) ?? return Results { error: "Unsupported task status or empty task in ${note.path}" }
+            for t in tasks {
                 p.collect(ix, fields, Row { id, line: t.line, task: t.text.clone(), done: t.done }, mut res.rows)
             }
         } else { p.collect(ix, fields, Row { id }, mut res.rows) }

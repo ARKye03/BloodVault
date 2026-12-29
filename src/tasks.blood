@@ -11,7 +11,7 @@ pub struct Item {
     pub at: u64
 }
 
-priv fn item(text: str, from: u64, to: u64, line: u32) -> Option<Item> {
+priv fn item(text: str, from: u64, to: u64, line: u32, strict: bool) -> Option<Item> {
     let i = from
     while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '>') { i += 1 }
     if i >= to { return .None }
@@ -27,16 +27,19 @@ priv fn item(text: str, from: u64, to: u64, line: u32) -> Option<Item> {
     while i < to && text.byte(i) == ' ' { i += 1 }
     if i + 2 >= to || text.byte(i) != '[' || text.byte(i + 2) != ']' { return .None }
     let state = text.byte(i + 1)
-    if state != ' ' && state != 'x' && state != 'X' { return .None }
+    if !strict && state != ' ' && state != 'x' && state != 'X' { return .None }
     if i + 3 < to && text.byte(i + 3) != ' ' && text.byte(i + 3) != '\r' { return .None }
     let rest: str = text[i + 3..to].clone()
     .Some(Item { line, done: state != ' ', text: rest.trim(), at: i })
 }
 
 /// The tasks of one note, code blocks and frontmatter left out.
-pub fn of(text: str) -> Vec<Item> {
+pub fn of(text: str) -> Vec<Item> { scan(text, false) ?? [] }
+
+/// In a query a custom status cannot simply disappear, or be overwritten with an x.
+pub fn scan(text: str, strict: bool) -> Option<Vec<Item>> {
     let out: Vec<Item> = []
-    if !text.contains("[") { return out }
+    if !text.contains("[") { return .Some(out) }
     let fenced = vault.app.fences(text)
     let n = text.len()
     let at: u64 = 0
@@ -44,13 +47,17 @@ pub fn of(text: str) -> Vec<Item> {
     loop {
         let end = std.bytes.find_byte(text, at, n, '\n')
         if !(line.to_u64() < fenced.len() && fenced[line.to_u64()]) {
-            if item(text, at, end, line) is .Some(it) { if !it.text.is_empty() { out.push(move it) } }
+            if item(text, at, end, line, strict) is .Some(it) {
+                let state = text.byte(it.at + 1)
+                if strict && (it.text.is_empty() || (state != ' ' && state != 'x' && state != 'X')) { return .None }
+                if !it.text.is_empty() { out.push(move it) }
+            }
         }
         if end >= n { break }
         at = end + 1
         line += 1
     }
-    out
+    .Some(out)
 }
 
 /// The `[` of the task on `line`, if that line still says `expect`.

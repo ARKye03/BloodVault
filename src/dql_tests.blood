@@ -37,3 +37,22 @@ test "unsupported queries never return partial data" {
     }
     assert vault.dql.run(ix, "LIST", "", 1).rows.is_empty()
 }
+
+test "Dataview keeps due dates local to each task, including leap day offsets" {
+    let ix = vault.index.build([vault.index.Note.new("Feb.md", "- [ ] First [due:: 2024-02-29]\n- [ ] Other\n- [ ] Third 📅 2024-02-29")], [])
+    let q = vault.dql.run(ix, "TASK WHERE due = date(today) - dur(1 day)", "2024-03-01")
+    assert q.rows.len() == 2
+    assert q.rows[0].line == 0 && q.rows[1].line == 2
+    assert vault.dql.run(ix, "TASK WHERE due = date(yesterday)", "2024-03-01").rows.len() == 2
+    let custom = vault.index.build([vault.index.Note.new("Tasks.md", "- [ ] One\n- [-] Two")], [])
+    let refused = vault.dql.run(custom, "TASK")
+    assert !refused.error.is_empty() && refused.rows.is_empty()
+}
+
+test "frontmatter with a byte order mark keeps its file size and tag" {
+    let body = "\u{feff}---\r\ntags: [week]\r\n---\r\n"
+    let ix = vault.index.build([vault.index.Note.new("Home.md", body.clone())], [])
+    let q = vault.dql.run(ix, "TABLE WITHOUT ID file.size FROM #week")
+    assert q.rows.len() == 1
+    assert q.rows[0].cells[0] == "${body.len()}"
+}

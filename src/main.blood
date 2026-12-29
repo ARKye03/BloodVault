@@ -106,14 +106,15 @@ priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Cl
     say("{\"notes\":${got.index.len()},\"index_ms\":${total.to_f64() / 1.0e6},\"list_ms\":${got.list_ns.to_f64() / 1.0e6},\"read_ms\":${got.read_ns.to_f64() / 1.0e6},\"link_ms\":${got.link_ns.to_f64() / 1.0e6}}\n")
     for q in queries {
         for _ in 0..5 {
+            let now = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => return 2 }
             let t = std.time.Timer.start()
             let count = if q.starts_with("dv:") {
-                let result = vault.dql.run(got.index, q[3..q.len()].clone(), "", got.skipped.len())
+                let result = vault.dql.run(got.index, q[3..q.len()].clone(), "${now.date}", got.skipped.len())
                 if !result.error.is_empty() { complain(result.error); return 2 }
                 result.rows.len()
             } else { vault.search.run(got.index, q).total }
             let took = t.elapsed_ns()
-            say("{\"query\":\"$q\",\"matches\":$count,\"ms\":${took.to_f64() / 1.0e6}}\n")
+            say("{\"query\":${std.json.encode(q)},\"matches\":$count,\"ms\":${took.to_f64() / 1.0e6}}\n")
         }
     }
     0
