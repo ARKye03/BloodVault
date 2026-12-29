@@ -37,7 +37,7 @@ priv fn remember(root: str) needs { std.sys.Fs, std.sys.Env } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
         std.sys.Fs.write_atomic(file, std.bytes.of_str(root))?
-    } catch { std.sys.IoError { .. } => {} }
+    } catch { std.sys.IoError { .. } => return }
 }
 
 /// Past this many, tabs of the last visit are left closed.
@@ -57,7 +57,7 @@ pub fn keep(root: str, session: str) needs { std.sys.Fs, std.sys.Env } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
         std.sys.Fs.write_atomic(file, std.bytes.of_str(session))?
-    } catch { std.sys.IoError { .. } => {} }
+    } catch { std.sys.IoError { .. } => return }
 }
 
 priv fn kept(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -88,7 +88,7 @@ priv fn keep_theme(light: bool) needs { std.sys.Fs, std.sys.Env } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
         std.sys.Fs.write_atomic(file, std.bytes.of_str(name))?
-    } catch { std.sys.IoError { .. } => {} }
+    } catch { std.sys.IoError { .. } => return }
 }
 
 /// The plugins the user turned on in this vault, kept outside it, so a vault copied from
@@ -185,7 +185,7 @@ priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sy
 }
 
 /// Opens the tabs `session` lists. Only notes the vault holds are opened.
-pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
+pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys.Clock } {
     let front: u64 = 0
     // Where each note was left comes first, so the tabs open there.
     for line in session.split("\n") {
@@ -228,6 +228,10 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
 /// Runs every queued job. Returns whether there were any.
 pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
+    if clock(mut s) is .Some(now) {
+        let date = "${now.date}"
+        if s.date_key != date { s.date_key = date; s.ix_rev += 1 }
+    }
     if s.jobs.is_empty() { return false }
     // A job may queue another, such as picking a folder and then reading it.
     while !s.jobs.is_empty() {
@@ -245,7 +249,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .PickFolder => {
             if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }
             let opts = ui.desktop.OpenFileOptions { title: .Some("Open a folder of notes"), can_choose_files: false, can_choose_directories: true }
-            let picked = ui.desktop.open_files(opts) catch { _ => { s.say("The folder picker could not open", true); .None } }
+            let picked = ui.desktop.open_files(opts) catch { err => { s.say("The folder picker could not open: $err", true); .None } }
             if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
         }
         .Load(root) => load(mut s, root)
@@ -296,7 +300,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         }
         .Url(url) => {
             if !vault.path.is_web_url(url) { return }
-            ui.desktop.open_url(url) catch { _ => s.say("The browser could not open that link", true) }
+            ui.desktop.open_url(url) catch { err => s.say("The browser could not open that link: $err", true) }
         }
         .Copy(text) => if !ui.engine.host_clipboard_write(host, text) { s.say("The clipboard is busy, nothing was copied", true) }
         .Paste => if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
@@ -315,7 +319,7 @@ priv fn picture(mut s: vault.app.State, path: str, host: u64) needs { std.sys.Fs
         std.sys.IoError { .. } => { s.say("${vault.path.file_name(path)} could not be read", true); return }
     }
     let img = image.decode(data.view_of(), image.Caps { max_pixels: 40_000_000 }) catch {
-        _ => { s.say("${vault.path.file_name(path)} is not a picture that can be shown", true); return }
+        err => { s.say("${vault.path.file_name(path)} is not a picture that can be shown: $err", true); return }
     }
     let w = img.w.to_u64()
     let h = img.h.to_u64()
@@ -356,9 +360,12 @@ priv fn shrink(px: [u8], w: u64, h: u64, k: u64) -> Vec<u8> {
 }
 
 /// Puts `text` in the index when it differs from what is there.
-priv fn learn(mut s: vault.app.State, path: str, text: str) {
+priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
     if s.ix.find_path(path) is .Some(id) && plain(s.ix.notes[id.to_u64()].text) == text { return }
     s.ix.put(path, text.clone())
+    if s.ix.find_path(path) is .Some(id) && vault.path.resolve(s.root, path) is .Some(full) {
+        s.ix.notes[id.to_u64()].modified = vault.disk.modified(full)
+    }
     s.ix_rev += 1
 }
 
@@ -423,7 +430,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     follow_disk(mut s)
 }
 
-priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs } {
+priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let i = s.tab_of(path) ?? s.tabs.len()
     if i >= s.tabs.len() { return false }
     let text = s.tabs[i].buf.text.clone()
@@ -449,7 +456,7 @@ priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool
 }
 
 /// Flips a task box from the list, through the tab when the note is open.
-priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs } {
+priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs, std.sys.Clock } {
     if s.tab_of(path) is .Some(i) {
         if s.tabs[i].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
         if vault.tasks.box_at(s.tabs[i].buf.text, line, expect) is .Some(at) {
@@ -479,7 +486,7 @@ priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { 
 }
 
 /// Moves a note and rewrites the links that named it.
-priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs } {
+priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Clock } {
     let id = s.ix.find_path(from) ?? vault.index.NONE
     if id == vault.index.NONE { s.name_error("This note is no longer in the vault"); return }
     // Work from what is on disk now, not from what was there when the vault was read.
@@ -523,7 +530,7 @@ priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs } 
     else { s.say("Renamed, $links links updated") }
 }
 
-priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs } {
+priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => return false }
     let next = vault.disk.Doc { text: plain(text), crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp }
     if !(vault.disk.save(s.root, path, next) is .Done(_)) { return false }

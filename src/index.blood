@@ -12,6 +12,7 @@ pub struct Note {
     pub path: str
     /// File name without the extension.
     pub name: str
+    pub modified: str = ""
     pub text: str
     /// Folded name, path and text.
     pub name_fold: str
