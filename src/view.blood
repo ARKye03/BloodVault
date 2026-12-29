@@ -1522,7 +1522,7 @@ priv fn palette(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         let style = card(th, mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
             let plain = v.style(ui.Style { overlay: true, bg: .Some(rgb(th.surface)), color: .Some(rgb(th.text)), caret_ink: .Some(rgb(th.red)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
-            v.field("query", if s.commanding { "Run a command" } else if s.inserting { "Search templates" } else { "Search names, text and #tags" }, query,ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
+            v.field("query", if s.commanding { "Run a command" } else if s.inserting { "Search templates" } else { "Search names, text, #tags or use LIST, TABLE, TASK" }, query,ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
             v.on_key(.Down, ui.Mods {}, .Step(1))
             v.on_key(.Up, ui.Mods {}, .Step(-1))
             v.on_key(.PageDown, ui.Mods {}, .Step(8))
@@ -1534,8 +1534,12 @@ priv fn palette(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.rect("rule", ui.Box { w: .Fill, h: fixed(1.0), style: rule })
             let first = if s.sel < shown { 0 } else { std.num.min(s.sel + 1, n) - shown }
             v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
-                for i in first..first + shown { if s.commanding { action_row(th, s, mut v, i, w - 12.0) } else { hit_row(th, s, mut v, i, w - 12.0) } }
-                if n == 0 { if s.commanding { no_actions(th, s, mut v, w - 12.0) } else { no_hits(th, s, mut v, query, w - 12.0) } }
+                for i in first..first + shown { if s.commanding { action_row(th, s, mut v, i, w - 12.0) } else if s.query_rows is .Some(q) { query_row(th, q, s, mut v, i, w - 12.0) } else { hit_row(th, s, mut v, i, w - 12.0) } }
+                if n == 0 { if s.commanding { no_actions(th, s, mut v, w - 12.0) } else if s.query_rows is .Some(q) {
+                    v.row("empty", ui.Box { w: .Fill, h: fixed(42.0) }) { mut v =>
+                        put(mut v, if q.error.is_empty() { "No matches" } else { q.error.clone() }, 12.0, 21.0, w - 36.0, 14.0, 0, th.soft)
+                    }
+                } else { no_hits(th, s, mut v, query, w - 12.0) } }
             }
             wheel_steps(mut v)
             let foot = v.style(ui.Style { overlay: true, bg: .Some(rgb(th.foot)) })
@@ -1545,6 +1549,7 @@ priv fn palette(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                     else if s.commanding && !s.plugins.is_empty() { "${grouped(s.plugins.len())} plugins here, type \"turn\" to switch them" }
                     else if s.commanding { "${grouped(s.actions.len())} commands" }
                     else if s.inserting { "${grouped(s.results.total)} templates" }
+                    else if s.query_rows is .Some(_) { "Dataview   ${grouped(s.results.total)} rows$took" }
                     else if query.trim().is_empty() { "${grouped(s.ix.len())} notes" }
                     else { "${grouped(s.results.total)} matches$took" }
                 put(mut v, label, 18.0, 16.0, 300.0, 12.0, 0, th.soft)
@@ -1743,4 +1748,34 @@ priv fn buttons(th: Look, mut v: ui.View<vault.app.Msg>, main: str, move msg: va
         let w = v.measure_text(main, font) + 36.0
         v.button_box("main", main, fixed(w), fixed(34.0), red, move msg)
     }
+}
+
+priv fn query_row(th: Look, q: vault.dql.Results, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f32) {
+    if i >= q.rows.len() { return }
+    let r = q.rows[i]
+    if r.id.to_u64() >= s.ix.len() { return }
+    let style = v.style(over(if i == s.sel { press(th, 7.0, .Some(tint(th, th.red, 0.18))) } else { press(th, 7.0) }))
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.HIT_H), style }) { mut v =>
+        if r.task.is_empty() {
+            let width = (w - 24.0) / r.cells.len().to_f32()
+            for k in 0..r.cells.len() {
+                let x = 14.0 + width * k.to_f32()
+                let name = if k < q.headings.len() { q.headings[k].clone() } else { "" }
+                put(mut v, name, x, 14.0, width - 6.0, 12.0, 0, th.muted)
+                let shown = fit(mut v, r.cells[k], width - 8.0, 14.0, 0)
+                put(mut v, shown, x, if name.is_empty() { 25.0 } else { 34.0 }, width - 6.0, 14.0, 0, if q.links[k] { th.link } else { th.text })
+            }
+        } else {
+            put(mut v, r.task, 48.0, 16.0, w - 60.0, 14.0, 0, th.text)
+            put(mut v, s.ix.notes[r.id.to_u64()].path, 48.0, 35.0, w - 60.0, 12.0, 0, th.muted)
+            v.col("pad", ui.Box { w: fixed(42.0), h: .Fill, pad: ui.Insets { left: 14.0, top: 16.0 } }) { mut v =>
+                let box = v.style(ui.Style { overlay: true, bg: .Some(rgb(if r.done { th.red } else { th.page })), border_w: 1.0, border: .Some(rgb(th.boxed)), radius: 4.0 })
+                v.rect("tick", box_of(18.0, 18.0, box))
+                v.on_click(.QueryTick(i))
+                v.describe_click_label("Toggle task")
+            }
+        }
+    }
+    v.on_click(.Pick { at: i, fresh: false })
+    wheel_steps(mut v)
 }

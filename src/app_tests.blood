@@ -664,3 +664,24 @@ test "a note opens where it was left, and keys are named for the computer" {
         assert s.key_name("Ctrl+Shift+T") == "\u{2318}\u{21E7}T"
     }
 }
+
+test "the palette runs Dataview without creating a note, including failed queries" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Palette)
+        send(mut s, .Query("TABLE file.folder FROM #work"))
+        assert s.choices() == 2
+        send(mut s, .Query("TASK WHERE !completed"))
+        assert s.choices() == 1
+        send(mut s, .QueryTick(0))
+        assert get(root, "Home.md")?.contains("[x] first")
+        assert s.choices() == 0
+        send(mut s, .Query("LIST GROUP BY score"))
+        send(mut s, .PickHere(false))
+        assert s.ix.len() == 5
+        assert s.new_name() is .None
+    }
+}

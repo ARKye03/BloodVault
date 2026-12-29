@@ -545,6 +545,19 @@ priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { st
 /// Answers the palette. The time covers matching and ranking every note.
 priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
     let raw: str = s.palette.clone() ?? ""
+    s.query_rows = .None
+    let word = std.text.ascii_lower_str(raw.trim().replace("\t", " ").replace("\n"," "))
+    if !s.inserting && (word == "list" || word == "table" || word == "task" || word.starts_with("list ") || word.starts_with("table ") || word.starts_with("task ")) {
+        let timer = std.time.Timer.start()
+        let q = vault.dql.run(s.ix, raw, s.date_key, s.skipped)
+        let hits = vault.search.Results { total: q.rows.len() }
+        for r in q.rows { hits.hits.push(vault.search.Hit { note: r.id, line: r.line, in_text: !r.task.is_empty(), score: 0 }) }
+        s.results = move hits
+        s.search_ms = .Some(timer.elapsed_ns().to_f64() / 1.0e6)
+        s.query_rows = .Some(move q)
+        if s.sel >= s.results.hits.len() { s.sel = 0 }
+        return
+    }
     if s.inserting {
         s.search_ms = .None
         s.results = vault.daily.hits(s.ix, vault.daily.templates_folder(s.setup, s.ix.folders), raw)

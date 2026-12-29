@@ -90,6 +90,7 @@ pub enum Msg {
     ReadKey { by: f32 }
     Palette
     Query { text: str }
+    QueryTick { row: u64 }
     Step { by: i64 }
     /// Move in, or take from, the list under `[[`.
     SuggestStep { by: i64 }
@@ -292,6 +293,7 @@ pub struct State {
     pub tree_y: f32 = 0.0
     pub backs: Vec<Back> = []
     pub backs_y: f32 = 0.0
+    pub query_rows: Option<vault.dql.Results> = .None
     pub palette: Option<str> = .None
     pub results: vault.search.Results = vault.search.Results {}
     pub sel: u64 = 0
@@ -1282,6 +1284,15 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.offer()
             cmds.focus(query_id())
         }
+        .QueryTick(row) => {
+            if s.query_rows is .Some(q) && row < q.rows.len() {
+                let r = q.rows[row]
+                if !r.task.is_empty() && r.id.to_u64() < s.ix.len() {
+                    s.jobs.push(.Tick { path: s.ix.notes[r.id.to_u64()].path.clone(), line: r.line, text: r.task.clone() })
+                    s.jobs.push(.Search)
+                }
+            }
+        }
         .Query(text) => {
             s.palette = .Some(text)
             s.sel = 0
@@ -1724,7 +1735,7 @@ pub fn State.insert_template(mut s: State, from: str, now: std.time.DateTime) {
 
 /// The note the palette offers to create when nothing matches.
 pub fn State.new_name(s: State) -> Option<str> {
-    if s.inserting || s.commanding { return .None }
+    if s.inserting || s.commanding || s.query_rows is .Some(_) { return .None }
     let raw: str = s.palette ?? ""
     let q = raw.trim()
     if q.is_empty() || q.contains("#") || q.contains("\"") { return .None }
