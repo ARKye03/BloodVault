@@ -1,7 +1,7 @@
 /// BloodVault: `bloodvault [FOLDER]` opens a window, `bloodvault --bench FOLDER` measures without one.
 namespace vault
 
-priv const VERSION: str = "0.6.0"
+priv const VERSION: str = "0.7.0"
 priv const USAGE: str = "usage: bloodvault [FOLDER]\n       bloodvault --bench FOLDER [QUERY ...]\n       bloodvault --version\n"
 
 @derive(Copy, Eq, Show)
@@ -26,7 +26,7 @@ priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
     sh.on_change { info => .Window { w: info.w, h: info.h } }
 }
 
-priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     let r = ui.app.Runner.open<Win, vault.app.Msg>()
     r.font(vault.page.ITALIC, "SegoeUI-Italic")
     r.font(vault.page.BOLD_ITALIC, "SegoeUI-BoldItalic")
@@ -98,7 +98,7 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     0
 }
 
-priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, vault.disk.Birth } {
     let got = vault.disk.load(root) catch {
         std.sys.IoError { kind, path } => { complain("bloodvault: $path: $kind"); return 1 }
     }
@@ -146,7 +146,7 @@ pub fn parse(args: Vec<str>) -> Command {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth } {
         match parse(std.os.args()) {
             .Version => { say("bloodvault $VERSION\n"); 0 }
             .Help => { say(USAGE); 0 }

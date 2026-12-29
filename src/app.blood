@@ -166,7 +166,7 @@ pub enum Job {
     Autosave { path: str }
     /// Close the tab of `path` if its text reached the disk.
     CloseSaved { path: str }
-    Create { path: str, text: str }
+    Create { path: str, text: str, cursor: Option<u64> }
     Rename { from: str, to: str }
     Reload { path: str }
     Picture { path: str }
@@ -832,7 +832,7 @@ priv fn State.go(mut s: State, name: str, fresh: bool) {
         s.open(path, fresh, .None, true)
         return
     }
-    if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "" }) }
+    if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
     else { s.say("\"$name\" is not a name a note can have", true) }
 }
 
@@ -1337,7 +1337,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 update(mut s, next, mut cmds)
             }
         } else if s.results.hits.is_empty() {
-            if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
+            if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
         } else { s.pick(s.sel, fresh) }
         .Escape => if s.leave_overlay() { s.focus_editor(mut cmds) }
         .Find => if !s.tabs.is_empty() && s.dialog is .None {
@@ -1742,12 +1742,13 @@ pub fn State.today(mut s: State, now: std.time.DateTime) {
         s.open(path, false, .None, true)
         return
     }
-    let text = ""
+    let result = vault.templater.Expansion {}
     if vault.daily.daily_template(s.setup, s.ix) is .Some(i) {
         let template = s.ix.notes[i].text.replace("\r\n", "\n")
-        text = vault.daily.daily_text(s.setup, template, rel, now)
+        let actual = s.now ?? now
+        result = vault.templater.expand(template, rel, actual, .Some(actual), { part => vault.daily.daily_text(s.setup, part, rel, now) })
     }
-    s.jobs.push(.Create { path: rel, text })
+    s.jobs.push(.Create { path: rel, text: result.text, cursor: result.cursor })
 }
 
 /// Puts the template at `from` where the caret is, with its names filled in.
@@ -1755,9 +1756,13 @@ pub fn State.insert_template(mut s: State, from: str, now: std.time.DateTime) {
     if s.tabs.is_empty() { return }
     let i = vault.daily.find(s.ix, from) ?? return
     let template = s.ix.notes[i].text.replace("\r\n", "\n")
-    let text = vault.daily.inserted_text(s.setup, template, s.active_path(), now)
+    let path = s.active_path()
+    let id = s.ix.find_path(path) ?? return
+    let result = vault.templater.expand(template, path, now, s.ix.notes[id.to_u64()].created, { part => vault.daily.inserted_text(s.setup, part, path, now) })
+    let (start, _end) = s.tabs[s.active].buf.selection()
     if s.tabs[s.active].mode == .Read { s.set_mode(.Write) }
-    s.edit(.Insert(text))
+    s.edit(.Insert(result.text))
+    if result.cursor is .Some(at) { s.tabs[s.active].buf.place(start + at, false) }
     s.grab = true
 }
 
@@ -1781,7 +1786,7 @@ priv fn State.name_ok(mut s: State) {
         if old == rel { s.dialog = .None; return }
         s.autosave()
         s.jobs.push(.Rename { from: old.clone(), to: rel.clone() })
-    } else { s.jobs.push(.Create { path: rel.clone(), text: "" }) }
+    } else { s.jobs.push(.Create { path: rel.clone(), text: "", cursor: .None }) }
 }
 
 /// Shows `why` in the open name dialog, or in the status bar when there is none.

@@ -110,7 +110,7 @@ priv fn Plan.atom(mut p: Plan, source: bool) -> Option<u64> {
     }
     if one(["true","false","null"], low) || (try { std.num.parse_f64(low)? }).ok() is .Some(_) { return .Some(p.node("literal", low)) }
     if low.starts_with("file.") {
-        if !one(["file.name","file.path","file.folder","file.ext","file.link","file.size","file.tags","file.etags","file.aliases","file.day","file.mtime","file.mday","file.outlinks","file.inlinks"], low) {
+        if !one(["file.name","file.path","file.folder","file.ext","file.link","file.size","file.tags","file.etags","file.aliases","file.day","file.mtime","file.mday","file.ctime","file.cday","file.outlinks","file.inlinks"], low) {
             p.why = low
             return .None
         }
@@ -250,6 +250,8 @@ priv fn field(ix: vault.index.Index, fields: Vec<vault.scan.Field>, r: Row, key:
     if key == "file.folder" { return val(vault.path.folder(note.path)) }
     if key == "file.ext" { return val("md") }
     if key == "file.size" { return val("${note.text.len()}") }
+    if key == "file.ctime" && note.created is .Some(at) { return val("$at") }
+    if key == "file.cday" && note.created is .Some(at) { return val("${at.date}") }
     if key == "file.mtime" { return val(note.modified) }
     if key == "file.mday" && note.modified.len() >= 10 { return val(note.modified[0..10].clone()) }
     if key == "file.day" {
@@ -374,6 +376,9 @@ pub fn run(ix: vault.index.Index, query: str, today: str = "", skipped: u64 = 0)
         let id = i.to_u32()
         if !truth(p.eval(ix, [], Row { id }, p.source)) { continue }
         let note = ix.notes[i]
+        if note.created is .None {
+            for e in p.nodes { if e.arg == "file.ctime" || e.arg == "file.cday" { return Results { error: "Missing creation date: ${note.path}" } } }
+        }
         if note.modified.is_empty() {
             for e in p.nodes { if e.arg == "file.mtime" || e.arg == "file.mday" { return Results { error: "Missing modification date: ${note.path}" } } }
         }

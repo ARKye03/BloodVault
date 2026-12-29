@@ -185,7 +185,7 @@ priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sy
 }
 
 /// Opens the tabs `session` lists. Only notes the vault holds are opened.
-pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys.Clock } {
+pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let front: u64 = 0
     // Where each note was left comes first, so the tabs open there.
     for line in session.split("\n") {
@@ -226,7 +226,7 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys
 }
 
 /// Runs every queued job. Returns whether there were any.
-pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
     if clock(mut s) is .Some(now) {
         s.now = .Some(now)
@@ -242,7 +242,7 @@ pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sy
     true
 }
 
-priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     match job {
         .Toggle(id) => toggle_plugin(mut s, id)
         .Theme => keep_theme(s.light)
@@ -269,12 +269,13 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .CloseSaved(path) => if s.tab_of(path) is .Some(i) {
             if s.tabs[i].dirty { s.ask_unsaved(i) } else { s.close_tab(i) }
         }
-        .Create { path, text } => match vault.disk.create(s.root, path, text) {
+        .Create { path, text, cursor } => match vault.disk.create(s.root, path, text) {
             .Done(stamp) => {
                 s.dialog = .None
                 learn(mut s, path, text)
                 let d = vault.disk.Doc { text: text.clone(), stamp }
                 s.show(path, d, false, .None, true, .Some(.Write))
+                if cursor is .Some(at) { s.tabs[s.active].buf.place(at, false) }
                 s.grab = true
                 s.say("Created ${vault.path.stem(path)}")
             }
@@ -361,16 +362,18 @@ priv fn shrink(px: [u8], w: u64, h: u64, k: u64) -> Vec<u8> {
 }
 
 /// Puts `text` in the index when it differs from what is there.
-priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     if s.ix.find_path(path) is .Some(id) && plain(s.ix.notes[id.to_u64()].text) == text { return }
+    let original: Option<std.time.DateTime> = if s.ix.find_path(path) is .Some(id) { s.ix.notes[id.to_u64()].created } else { .None }
     s.ix.put(path, text.clone())
     if s.ix.find_path(path) is .Some(id) && vault.path.resolve(s.root, path) is .Some(full) {
+        s.ix.notes[id.to_u64()].created = if original is .Some(_) { original } else { vault.disk.created(s.root, path) }
         s.ix.notes[id.to_u64()].modified = vault.disk.modified(full)
     }
     s.ix_rev += 1
 }
 
-priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.plugins.Js } {
+priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, vault.plugins.Js } {
     let got = vault.disk.load(root) catch {
         std.sys.IoError { kind, path: _ } => {
             s.loading = false
@@ -402,6 +405,9 @@ priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
 priv fn settings(root: str) -> vault.daily.Setup needs { std.sys.Fs } {
     let daily = vault.disk.setting(root, ".obsidian/daily-notes.json")
     let set = vault.daily.setup(daily, vault.disk.setting(root, ".obsidian/templates.json"))
+    let templater = vault.disk.setting(root, ".obsidian/plugins/templater-obsidian/data.json")
+    let settings = std.json.Cursor.new(templater)
+    if (settings.opt_str("templates_folder") catch { std.json.Bad { .. } => .None }) is .Some(folder) && !folder.trim().is_empty() { set.templates = folder }
     set.calendar(vault.disk.setting(root, ".obsidian/plugins/calendar/data.json"), vault.disk.setting(root, ".obsidian/plugins/periodic-notes/data.json"))
     set
 }
@@ -415,7 +421,7 @@ priv fn clock(mut s: vault.app.State) -> Option<std.time.DateTime> needs { std.s
 }
 
 /// Notices what other programs did to the folder.
-priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth } {
     if s.root.is_empty() { return }
     // A folder that cannot be read right now is left as it was.
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
@@ -433,7 +439,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     follow_disk(mut s)
 }
 
-priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let i = s.tab_of(path) ?? s.tabs.len()
     if i >= s.tabs.len() { return false }
     let text = s.tabs[i].buf.text.clone()
@@ -459,7 +465,7 @@ priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool
 }
 
 /// Flips a task box from the list, through the tab when the note is open.
-priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs, std.sys.Clock } {
+priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     if s.tab_of(path) is .Some(i) {
         if s.tabs[i].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
         if vault.tasks.box_at(s.tabs[i].buf.text, line, expect) is .Some(at) {
@@ -489,7 +495,7 @@ priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { 
 }
 
 /// Moves a note and rewrites the links that named it.
-priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Clock } {
+priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let id = s.ix.find_path(from) ?? vault.index.NONE
     if id == vault.index.NONE { s.name_error("This note is no longer in the vault"); return }
     // Work from what is on disk now, not from what was there when the vault was read.
@@ -517,7 +523,7 @@ priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, s
     if vault.disk.rename(s.root, from, to) is .Some(why) { s.name_error(why); return }
     let own = s.ix.notes[id.to_u64()].text.clone()
     s.ix.drop(from)
-    s.ix.put(to, move own)
+    learn(mut s, to, own)
     if s.tab_of(from) is .Some(i) { s.tabs[i].path = to.clone() }
     for k in 0..s.past.len() { if s.past[k] == from { s.past[k] = to.clone() } }
     let links: u64 = 0
@@ -533,7 +539,7 @@ priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, s
     else { s.say("Renamed, $links links updated") }
 }
 
-priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => return false }
     let next = vault.disk.Doc { text: plain(text), crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp }
     if !(vault.disk.save(s.root, path, next) is .Done(_)) { return false }
