@@ -7,7 +7,14 @@ Package {
     toolchain: "0.0.25"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
     // The app has a window of its own, so Windows should not add a console.
-    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+    // c/ and vendor/quickjs are the JavaScript engine that runs Obsidian plugins.
+    ffi: Ffi {
+        symbols: ["bv_js_*"]
+        common: Link { c_sources: ["vendor/quickjs/quickjs-amalgam.c", "c/bv_js.c"], include_dirs: ["c", "vendor/quickjs"] }
+        windows: Link { c_flags: ["-std=c11", "-D_CRT_SECURE_NO_WARNINGS", "-w"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        macos: Link { c_flags: ["-std=c11", "-w"] }
+        linux: Link { c_flags: ["-std=gnu11", "-w"] }
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

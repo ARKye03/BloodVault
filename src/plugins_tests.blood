@@ -1,0 +1,60 @@
+namespace vault.plugins
+
+/// A small plugin in the shape a bundled main.js has.
+priv const SHOUT: str = "const { Plugin, Notice } = require('obsidian'); module.exports = class extends Plugin { async onload() { this.addCommand({ id: 'shout', name: 'Shout', editorCallback: (e) => { e.replaceSelection(e.getSelection().toUpperCase()); new Notice('done'); } }); } };"
+
+priv const NOSY: str = "require('fs')"
+
+priv const STUCK: str = "for (;;) {}"
+
+test "lists and runs a command" {
+    provide { Js } {
+        try {
+            let got = commands(SHOUT, "")?
+            assert got.len() == 1
+            assert got[0].id == "shout"
+            let ran = run(SHOUT, "", "shout", "A.md", "say ", "ñandú", " now")?
+            // Replacing the selection leaves the caret after it.
+            assert ran.head == "say ÑANDÚ"
+            assert ran.sel == ""
+            assert ran.tail == " now"
+            assert ran.notices.len() == 1
+        } catch { Broke.Refused { why } => assert why == "" }
+    }
+}
+
+/// Says where the note's frontmatter, blocks and list items are.
+priv const MAP: str = "const { Plugin, Notice } = require('obsidian'); module.exports = class extends Plugin { async onload() { this.addCommand({ id: 'map', name: 'Map', callback: () => { const c = this.app.metadataCache.getFileCache(this.app.workspace.getActiveFile()); new Notice(c.frontmatterPosition.end.line + ' ' + c.sections.map((s) => s.type + ':' + s.position.start.line + '-' + s.position.end.line).join(',') + ' ' + c.listItems.map((i) => i.parent).join(',')); } }); } };"
+
+test "a plugin is told where the frontmatter and the lists are" {
+    provide { Js } {
+        try {
+            let ran = run(MAP, "", "map", "A.md", "---\na: 1\n---\n\nintro\n- b\n  - c\n- a\n", "", "")?
+            assert ran.notices[0] == "2 yaml:0-2,paragraph:4-4,list:5-7 -5,5,-5"
+        } catch { Broke.Refused { why } => assert why == "" }
+    }
+}
+
+test "a plugin reaches nothing outside" {
+    provide { Js } {
+        try {
+            let _ = commands(NOSY, "")?
+            assert false
+        } catch { Broke.Refused { why } => assert why.contains("fs") }
+    }
+}
+
+test "a plugin that never ends is stopped" {
+    provide { Js } {
+        try {
+            let _ = commands(STUCK, "")?
+            assert false
+        } catch { Broke.Refused { why } => assert !why.is_empty() }
+    }
+}
+
+test "reads the manifest and the list" {
+    assert name_of("{\"name\": \"Sort lines\"}", "sort") == "Sort lines"
+    assert name_of("not json", "sort") == "sort"
+    assert listed("a\r\n\r\nb\n").len() == 2
+}
