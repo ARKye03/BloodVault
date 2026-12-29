@@ -54,7 +54,7 @@ LIMIT 10
 
 - `LIST`, `TABLE` and `TASK` read the saved index. Sources include nested tags, quoted folders, links to `[[Note]]`, `outgoing([[Note]])`, parentheses, `and`, `or` and `-`.
 - Use simple frontmatter, `key:: value` or `[key:: value]`, comparisons, `contains`, ISO dates and `date(today)`. Task rows expose `text`, `line` and `completed`.
-- Supported file fields include `name`, `link`, `path`, `folder`, `ext`, `size`, `day`, `mtime`, `mday`, `tags`, `etags`, `aliases`, `inlinks` and `outlinks`.
+- Supported file fields include `name`, `link`, `path`, `folder`, `ext`, `size`, `day`, `ctime`, `cday`, `mtime`, `mday`, `tags`, `etags`, `aliases`, `inlinks` and `outlinks`.
 - This is a subset of [Dataview](https://blacksmithgu.github.io/obsidian-dataview/queries/query-types/). Use clauses in the order above. Unsupported query syntax leaves the block visible with an explanation. DataviewJS stays code.
 
 
@@ -79,6 +79,8 @@ Open the month with the calendar icon or `Ctrl+Shift+D`. Dots mark existing dail
 ![Task list](docs/tasks.png)
 
 `Ctrl+D` opens the note of today and makes it if it is not there. `Ctrl+Shift+I` inserts a template where the cursor is. Both use what the vault already has in `.obsidian` for daily notes and templates (folder, date format, template). Without that, the daily note goes in the root as `YYYY-MM-DD.md`, templates come from a folder called `Templates`, and `Templates/Daily.md` starts each day. `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` are filled in.
+
+Templater's `templates_folder` takes precedence when configured. Daily notes and inserted templates understand `tp.file.title`, `tp.file.folder()`, `tp.file.folder(true)`, `tp.file.creation_date()`, a single `tp.file.cursor()`, and `tp.date.now`, `tomorrow` and `yesterday`. Use quoted Moment formats and a day offset, for example `<% tp.date.now("YYYY-MM-DD", -7) %>`. Single-unit ISO offsets in days, weeks, months and years work too. The date functions use the local clock. Core `{{date}}` uses the chosen journal day. Unsupported expressions, unavailable birth dates and scripts stay in the text.
 
 ## Kanban
 
