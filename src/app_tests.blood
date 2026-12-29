@@ -1,6 +1,14 @@
 /// The app without a window: messages in, jobs done against a real folder, state out.
 namespace vault.app.tests
 
+test "saved window dimensions reject invalid settings" {
+    assert vault.work.window_size("{\"width\":1440,\"height\":900}") == .Some((1440.0, 900.0))
+    assert vault.work.window_size("{}").is_none()
+    assert vault.work.window_size("not json").is_none()
+    assert vault.work.window_size("{\"width\":0,\"height\":900}").is_none()
+    assert vault.work.window_size("{\"width\":99999,\"height\":900}").is_none()
+}
+
 priv fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = "$root/$rel"
     std.sys.Fs.make_dir_all(std.path.parent(full) ?? root.clone())?
@@ -557,7 +565,7 @@ test "the open tabs come back as they were" {
         send(mut s, .Open { path: "Zeta.md", fresh: true, line: .None })
         send(mut s, .Tab(1))
         let kept = s.session()
-        assert kept == "r\tHome.md\nS\twork/Plan.md\ns\tZeta.md\n"
+        assert kept == "r\tHome.md\nS\twork/Plan.md\ns\tZeta.md\n@side\topen\n"
         // A note that is gone, a path outside and a broken line are all left out.
         let again = vault.app.State.new()
         again.loaded(root, vault.disk.load(root)?)
@@ -565,6 +573,119 @@ test "the open tabs come back as they were" {
         send(mut again, .Idle)
         assert again.tabs.len() == 3 && again.active == 1
         assert on(again) == "work/Plan.md" && again.tabs[1].mode == .Split && again.tabs[0].mode == .Read
+    }
+}
+
+test "sidebar state is restored per vault even without open tabs" {
+    provide { std.sys.Host } {
+        let s = vault.app.State.new()
+        s.side_open = false
+        let saved = s.session()
+        assert saved == "@side\tclosed\n"
+        let again = vault.app.State.new()
+        vault.work.restore(mut again, saved)
+        assert !again.side_open && again.tabs.is_empty()
+        again.side_open = true
+        let open = again.session()
+        vault.work.restore(mut s, open)
+        assert s.side_open
+        s.side_open = false
+        vault.work.restore(mut s, "")
+        assert s.side_open
+    }
+}
+
+test "canvas camera positions follow their tabs across workspace restoration" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "One.canvas", "{\"nodes\":[]}")?
+        put(root, "Two.canvas", "{\"nodes\":[]}")?
+        let s = start(root)?
+        send(mut s, .Open { path: "One.canvas", fresh: true, line: .None })
+        let one = s.active
+        s.tabs[one].canvas_view.cx = -123.5
+        s.tabs[one].canvas_view.cy = 912.25
+        s.tabs[one].canvas_view.zoom = 0.125
+        s.tabs[one].canvas_view.fit = false
+        send(mut s, .Open { path: "Two.canvas", fresh: true, line: .None })
+        let two = s.active
+        s.tabs[two].canvas_view.cx = 84.0
+        s.tabs[two].canvas_view.cy = -20.0
+        s.tabs[two].canvas_view.zoom = 2.0
+        s.tabs[two].canvas_view.fit = false
+        let saved = s.session()
+        let again = vault.app.State.new()
+        again.loaded(root, vault.disk.load(root)?)
+        vault.work.restore(mut again, saved)
+        let a = again.tab_of("One.canvas") ?? 99
+        let b = again.tab_of("Two.canvas") ?? 99
+        assert a < again.tabs.len() && b < again.tabs.len()
+        let av = again.tabs[a].canvas_view
+        let bv = again.tabs[b].canvas_view
+        assert !av.fit && av.cx == -123.5 && av.cy == 912.25 && av.zoom == 0.125
+        assert !bv.fit && bv.cx == 84.0 && bv.cy == -20.0 && bv.zoom == 2.0
+        provide { vault.page.Metrics.Grid } {
+            let fonts = vault.page.Fonts.new()
+            let _ = again.sync(mut fonts)
+        }
+        assert again.tabs[b].canvas_view.cy == -20.0
+        let invalid = vault.app.State.new()
+        invalid.loaded(root, vault.disk.load(root)?)
+        vault.work.restore(mut invalid, "R\tOne.canvas\n@camera\t{\"cx\":1,\"cy\":2,\"zoom\":0}\n")
+        assert invalid.tabs[0].canvas_view.fit
+    }
+}
+
+test "pasting a clipboard image adds a centered canvas node without losing metadata" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let src = "{\"nodes\":[],\"edges\":[],\"custom\":{\"value\":12345678901234567890}}"
+        put(root, "Board.canvas", src)?
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png.clone()))
+        let s = start(root)?
+        send(mut s, .Open { path: "Board.canvas", fresh: false, line: .None })
+        s.tabs[s.active].canvas_view.fit = false
+        s.tabs[s.active].canvas_view.cx = 0.0
+        s.tabs[s.active].canvas_view.cy = 0.0
+        s.tabs[s.active].canvas_view.zoom = 1.0
+        let (w, h) = s.graph_size()
+        send(mut s, .CanvasMove { x: w / 2.0 + 10.0, y: h / 2.0 + 20.0 })
+        send(mut s, .CanvasPaste)
+        if s.tabs[s.active].canvas is .Some(board) {
+            assert board.nodes.len() == 1
+            let n = board.nodes[0]
+            assert n.x == 8.0 && n.y == 19.0 && n.width == 4.0 && n.height == 2.0
+            assert std.sys.Fs.read_regular_bounded("$root/${n.file}", 1000)?.view_of() == png.view_of()
+        } else { assert false }
+        let text = get(root, "Board.canvas")?
+        assert text.contains("\"value\":12345678901234567890")
+        assert (vault.canvas.parse(text) ?? vault.canvas.Board {}).nodes.len() == 1
+        send(mut s, .CanvasLeave)
+        send(mut s, .CanvasPaste)
+        if s.tabs[s.active].canvas is .Some(board) {
+            assert board.nodes.len() == 2
+            assert board.nodes[1].x == -2.0 && board.nodes[1].y == -1.0
+            assert board.nodes[0].file != board.nodes[1].file
+        } else { assert false }
+        // At a far zoom, a new image still has a useful screen size and remains
+        // centered on the wheel's pointer even if there was no mouse move event.
+        s.tabs[s.active].canvas_view.zoom = 0.1
+        send(mut s, .CanvasWheel { x: w / 2.0 + 10.0, y: h / 2.0 + 20.0, dx: 0.0, dy: 0.0, zoom: true })
+        send(mut s, .CanvasPaste)
+        if s.tabs[s.active].canvas is .Some(board) {
+            assert board.nodes.len() == 3
+            assert board.nodes[2].x == 80.0 && board.nodes[2].y == 190.0
+            assert board.nodes[2].width == 40.0 && board.nodes[2].height == 20.0
+        } else { assert false }
+        // An external edit must win over a paste based on the old version.
+        put(root, "Board.canvas", "{\"nodes\":[],\"external\":true}")?
+        send(mut s, .CanvasPaste)
+        assert get(root, "Board.canvas")? == "{\"nodes\":[],\"external\":true}"
     }
 }
 
@@ -662,5 +783,200 @@ test "a note opens where it was left, and keys are named for the computer" {
         assert s.key_name("Ctrl+Shift+T") == "Ctrl+Shift+T"
         s.mac = true
         assert s.key_name("Ctrl+Shift+T") == "\u{2318}\u{21E7}T"
+    }
+}
+
+test "a canvas file is listed in the tree and opens as a board" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Note.md", "hi")?
+        put(root, "Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":200,\"height\":80,\"text\":\"Hello\"},{\"id\":\"b\",\"type\":\"file\",\"file\":\"Note.md\",\"x\":300,\"y\":0,\"width\":200,\"height\":80}],\"edges\":[{\"id\":\"e\",\"fromNode\":\"a\",\"toNode\":\"b\"}]}")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        assert s.canvases.len() == 1 && s.canvases[0] == "Board.canvas"
+        let listed = false
+        for n in s.tree { if n is .Canvas { path: p, depth: _ } { if p == "Board.canvas" { listed = true } } }
+        assert listed
+        send(mut s, .Open { path: "Board.canvas", fresh: false, line: .None })
+        assert s.tabs.len() == 1 && s.active_path() == "Board.canvas"
+        assert s.tabs[0].canvas is .Some(b) && b.nodes.len() == 2 && b.edges.len() == 1
+        assert s.tabs[0].canvas_view.zoom > 0.0
+        send(mut s, .CanvasWheel { x: 400.0, y: 300.0, dx: 0.0, dy: 144.0, zoom: true })
+        send(mut s, .CanvasPress { x: 10.0, y: 10.0, pan: true, shift: false })
+        send(mut s, .CanvasMove { x: 40.0, y: 30.0 })
+        send(mut s, .CanvasRelease { x: 40.0, y: 30.0 })
+        send(mut s, .CloseActive)
+        assert s.tabs.is_empty()
+    }
+}
+
+test "a canvas with more than 200 images keeps its earlier picture requests" {
+    let s = vault.app.State.new()
+    let board = vault.canvas.Board {}
+    for i in 0..256 {
+        let name = "image-$i.png"
+        s.files.push(name.clone())
+        board.nodes.push(vault.canvas.Node {
+            id: "$i", kind: .File, x: i.to_f32() * 100.0, y: 0.0,
+            width: 100.0, height: 100.0, file: name
+        })
+    }
+    s.show_canvas("Board.canvas", move board, false, false)
+    s.want_canvas_pictures(0)
+    assert s.pictures.len() == 256
+    assert s.pictures[0].path == "image-0.png"
+    assert s.pictures[255].path == "image-255.png"
+}
+
+test "canvas selection edits and deletes persist immediately and keep metadata" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let src = "{\"custom\":{\"large\":12345678901234567890},\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"a.png\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},{\"id\":\"b\",\"type\":\"file\",\"file\":\"b.png\",\"x\":400,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}"
+        put(root, "Board.canvas", src)?
+        let s = start(root)?
+        send(mut s, .Open { path: "Board.canvas", fresh: false, line: .None })
+        s.tabs[s.active].canvas_view.fit = false
+        s.tabs[s.active].canvas_view.cx = 0.0
+        s.tabs[s.active].canvas_view.cy = 0.0
+        s.tabs[s.active].canvas_view.zoom = 1.0
+        let (w, h) = s.graph_size()
+        let (ax, ay) = s.tabs[s.active].canvas_view.screen(100.0, 50.0, w, h)
+        send(mut s, .CanvasPress { x: ax, y: ay, pan: false, shift: false })
+        send(mut s, .CanvasRelease { x: ax, y: ay })
+        // Move selected node by 40, 20. The file is written before release.
+        send(mut s, .CanvasPress { x: ax, y: ay, pan: false, shift: false })
+        send(mut s, .CanvasMove { x: ax + 40.0, y: ay + 20.0 })
+        let after_move = get(root, "Board.canvas")?
+        assert after_move.contains("\"large\":12345678901234567890")
+        let moved = vault.canvas.parse(after_move) ?? vault.canvas.Board {}
+        assert moved.nodes.len() == 2 && moved.nodes[0].x == 40.0 && moved.nodes[0].y == 20.0
+        send(mut s, .CanvasRelease { x: ax + 40.0, y: ay + 20.0 })
+        // Shift-click the second node, then Delete removes only the first selected one.
+        let (bx, by) = s.tabs[s.active].canvas_view.screen(500.0, 50.0, w, h)
+        send(mut s, .CanvasPress { x: bx, y: by, pan: false, shift: true })
+        send(mut s, .CanvasRelease { x: bx, y: by })
+        assert s.tabs[s.active].canvas_view.selected_count() == 2
+        send(mut s, .CanvasDelete)
+        let after_delete = get(root, "Board.canvas")?
+        assert after_delete.contains("\"large\":12345678901234567890")
+        let left = vault.canvas.parse(after_delete) ?? vault.canvas.Board {}
+        assert left.nodes.len() == 0
+        assert s.tabs[s.active].canvas_view.selected_count() == 0
+    }
+}
+
+test "pasting and moving in one frame keeps both changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let src = "{\"custom\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"a.png\",\"x\":0,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}"
+        put(root, "Board.canvas", src)?
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png))
+        let s = start(root)?
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut s, .Open { path: "Board.canvas", fresh: false, line: .None }, mut cmds)
+        let _ = vault.work.run(mut s, 0)
+        s.tabs[s.active].canvas_view.fit = false
+        s.tabs[s.active].canvas_view.cx = 0.0
+        s.tabs[s.active].canvas_view.cy = 0.0
+        s.tabs[s.active].canvas_view.zoom = 1.0
+        let (w, h) = s.graph_size()
+        let (ax, ay) = s.tabs[s.active].canvas_view.screen(100.0, 50.0, w, h)
+        // Press/paste/move all before the queued jobs run.
+        let c2 = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut s, .CanvasPress { x: ax, y: ay, pan: false, shift: false }, mut c2)
+        vault.app.update(mut s, .CanvasRelease { x: ax, y: ay }, mut c2)
+        vault.app.update(mut s, .CanvasPaste, mut c2)
+        vault.app.update(mut s, .CanvasPress { x: ax, y: ay, pan: false, shift: false }, mut c2)
+        vault.app.update(mut s, .CanvasMove { x: ax + 40.0, y: ay + 20.0 }, mut c2)
+        vault.app.update(mut s, .CanvasRelease { x: ax + 40.0, y: ay + 20.0 }, mut c2)
+        let _ = vault.work.run(mut s, 0)
+        let text = get(root, "Board.canvas")?
+        assert text.contains("\"custom\":1")
+        let board = vault.canvas.parse(text) ?? vault.canvas.Board {}
+        assert board.nodes.len() == 2
+        assert board.nodes[0].x == 40.0 && board.nodes[0].y == 20.0
+        assert board.nodes[1].kind is .File
+    }
+}
+
+test "a visible pasted image loads first on a large canvas" {
+    let s = vault.app.State.new()
+    let board = vault.canvas.Board {}
+    for i in 0..257 {
+        let name = if i == 256 { "Pasted image new.png" } else { "image-$i.png" }
+        s.files.push(name.clone())
+        board.nodes.push(vault.canvas.Node {
+            id: "$i", kind: .File, x: i.to_f32() * 100.0, y: 0.0,
+            width: 100.0, height: 100.0, file: name
+        })
+    }
+    s.show_canvas("Board.canvas", move board, false, false)
+    // Simulate a restored camera looking at the last node.
+    s.tabs[0].canvas_view.fit = false
+    s.tabs[0].canvas_view.cx = 25600.0
+    s.tabs[0].canvas_view.cy = 50.0
+    s.tabs[0].canvas_view.zoom = 1.0
+    s.want_canvas_pictures(0)
+    let found = false
+    for p in s.pictures { if p.path == "Pasted image new.png" { found = true } }
+    assert found && s.pictures.len() <= vault.app.CANVAS_PICTURES_KEPT
+}
+
+test "canvas undo restores moves, deletes and pastes and writes immediately" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let src = "{\"custom\":{\"large\":12345678901234567890},\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"a.png\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},{\"id\":\"b\",\"type\":\"file\",\"file\":\"b.png\",\"x\":300,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}"
+        put(root, "Board.canvas", src)?
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png))
+        let s = start(root)?
+        send(mut s, .Open { path: "Board.canvas", fresh: false, line: .None })
+        s.tabs[s.active].canvas_view.fit = false
+        s.tabs[s.active].canvas_view.cx = 0.0
+        s.tabs[s.active].canvas_view.cy = 0.0
+        s.tabs[s.active].canvas_view.zoom = 1.0
+        let (w, h) = s.graph_size()
+        let (ax, ay) = s.tabs[s.active].canvas_view.screen(100.0, 50.0, w, h)
+        // One drag with several moves is one undo step.
+        send(mut s, .CanvasPress { x: ax, y: ay, pan: false, shift: false })
+        send(mut s, .CanvasMove { x: ax + 20.0, y: ay + 10.0 })
+        send(mut s, .CanvasMove { x: ax + 40.0, y: ay + 20.0 })
+        send(mut s, .CanvasRelease { x: ax + 40.0, y: ay + 20.0 })
+        assert (vault.canvas.parse(get(root, "Board.canvas")?) ?? vault.canvas.Board {}).nodes[0].x == 40.0
+        send(mut s, .CanvasUndo)
+        let after_move_undo = get(root, "Board.canvas")?
+        assert after_move_undo.contains("\"large\":12345678901234567890")
+        assert (vault.canvas.parse(after_move_undo) ?? vault.canvas.Board {}).nodes[0].x == 0.0
+        // Delete then undo restores the node and its file unchanged.
+        let (bx, by) = s.tabs[s.active].canvas_view.screen(400.0, 50.0, w, h)
+        send(mut s, .CanvasPress { x: bx, y: by, pan: false, shift: false })
+        send(mut s, .CanvasRelease { x: bx, y: by })
+        send(mut s, .CanvasDelete)
+        assert (vault.canvas.parse(get(root, "Board.canvas")?) ?? vault.canvas.Board {}).nodes.len() == 1
+        send(mut s, .CanvasUndo)
+        let after_delete_undo = get(root, "Board.canvas")?
+        assert (vault.canvas.parse(after_delete_undo) ?? vault.canvas.Board {}).nodes.len() == 2
+        // Paste then undo removes the pasted node but keeps metadata.
+        let (px, py) = s.tabs[s.active].canvas_view.screen(200.0, 200.0, w, h)
+        send(mut s, .CanvasMove { x: px, y: py })
+        send(mut s, .CanvasPaste)
+        assert (vault.canvas.parse(get(root, "Board.canvas")?) ?? vault.canvas.Board {}).nodes.len() == 3
+        send(mut s, .CanvasUndo)
+        let after_paste_undo = get(root, "Board.canvas")?
+        assert after_paste_undo.contains("\"large\":12345678901234567890")
+        assert (vault.canvas.parse(after_paste_undo) ?? vault.canvas.Board {}).nodes.len() == 2
+        // Redo brings the paste back.
+        send(mut s, .CanvasRedo)
+        assert (vault.canvas.parse(get(root, "Board.canvas")?) ?? vault.canvas.Board {}).nodes.len() == 3
     }
 }

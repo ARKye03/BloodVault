@@ -10,6 +10,12 @@ pub extern service Js {
     fn reply_len() -> u64 = "bv_js_reply_len"
     fn reply(mut out: [u8]) -> u64 = "bv_js_reply"
     fn close() = "bv_js_close"
+    fn canvas_append(raw: [u8], node: [u8]) -> i32 = "bv_canvas_append"
+    fn canvas_edit(raw: [u8], ops: [u8]) -> i32 = "bv_canvas_edit"
+    fn canvas_cursor(kind: i32) -> i32 = "bv_canvas_cursor"
+    fn canvas_result_len() -> u64 = "bv_canvas_result_len"
+    fn canvas_result(mut out: [u8]) -> u64 = "bv_canvas_result"
+    fn canvas_clipboard() -> i32 = "bv_canvas_clipboard"
 }
 
 /// Where a vault keeps its plugins, one folder each.

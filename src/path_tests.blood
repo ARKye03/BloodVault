@@ -42,6 +42,9 @@ test "note names" {
     assert clean_note("../Plan").is_none()
     assert stem("a/b/Plan.md") == "Plan"
     assert stem("Plan") == "Plan"
+    assert is_canvas("Board.canvas") && is_canvas("a/Board.CANVAS")
+    assert !is_canvas("Board.md") && !is_canvas(".canvas")
+    assert stem("a/Board.canvas") == "Board"
     assert folder("a/b/Plan.md") == "a/b"
     assert folder("Plan.md") == ""
     assert file_name("a/Plan.md") == "Plan.md"

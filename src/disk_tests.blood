@@ -17,7 +17,9 @@ test "load indexes notes and skips everything else" {
         put(root, ".obsidian/cache/C.md", "no")?
         put(root, "node_modules/m/README.md", "no")?
         put(root, "a/image.png", "no")?
+        put(root, "Board.canvas", "{\"nodes\":[],\"edges\":[]}")?
         let got = load(root)?
+        assert got.canvases.len() == 1 && got.canvases[0] == "Board.canvas"
         assert got.index.len() == 2
         assert std.text.join(got.index.folders, " ") == "a a/b"
         assert got.index.backlinks(got.index.find_path("a/b/Deep.md") ?? 9).len() == 1

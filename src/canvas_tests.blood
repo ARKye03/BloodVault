@@ -1,0 +1,169 @@
+/// Canvas files: reading JSON Canvas, bounds, framing and the pointer.
+namespace vault.canvas.tests
+
+test "appending a canvas node preserves extension data and rejects malformed input" {
+    provide { vault.plugins.Js } {
+        let src = "{\"extra\":{\"large\":12345678901234567890},\"nodes\": [{\"id\":\"old\",\"extra\":true}],\"edges\":[],\"tail\":\"x\"}"
+        let node = "{\"id\":\"new\",\"type\":\"file\"}"
+        let got = vault.canvas.append_json(src, node) ?? ""
+        assert got.contains("\"large\":12345678901234567890")
+        assert got.contains("\"extra\":true}") && got.contains("\"tail\":\"x\"")
+        assert got.contains("\"id\":\"new\"")
+        assert vault.canvas.append_json("{\"nodes\":{}}", node).is_none()
+        assert vault.canvas.append_json("{bad}", node).is_none()
+        let empty = vault.canvas.append_json("{}", node) ?? ""
+        assert empty.contains("\"nodes\":[{\"id\":\"new\"")
+    }
+}
+
+priv const SAMPLE: str = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":200,\"height\":80,\"text\":\"Hello\"},{\"id\":\"b\",\"type\":\"file\",\"file\":\"Plan.md\",\"x\":300,\"y\":100,\"width\":200,\"height\":100},{\"id\":\"g\",\"type\":\"group\",\"label\":\"Group\",\"x\":-20,\"y\":-20,\"width\":560,\"height\":260}],\"edges\":[{\"id\":\"e1\",\"fromNode\":\"a\",\"fromSide\":\"right\",\"toNode\":\"b\",\"toSide\":\"left\",\"toEnd\":\"arrow\",\"label\":\"next\"}]}"
+
+test "a canvas file is read into nodes and edges" {
+    let b = vault.canvas.parse(SAMPLE) ?? vault.canvas.Board {}
+    assert b.nodes.len() == 3 && b.edges.len() == 1
+    assert b.nodes[0].id == "a" && b.nodes[0].kind is .Text && b.nodes[0].text == "Hello"
+    assert b.nodes[1].kind is .File && b.nodes[1].file == "Plan.md"
+    assert b.nodes[2].kind is .Group && b.nodes[2].label == "Group"
+    let e = b.edges[0]
+    assert e.from_node == "a" && e.to_node == "b" && e.from_side is .Right && e.to_side is .Left
+    assert e.to_end == "arrow" && e.label == "next"
+    assert b.find("b") == .Some(1) && b.find("missing") == .None
+}
+
+test "bad and missing JSON does not become a board" {
+    assert vault.canvas.parse("not json").is_none()
+    assert vault.canvas.parse("[]").is_none()
+    let empty = vault.canvas.parse("{}") ?? vault.canvas.Board {}
+    assert empty.nodes.is_empty() && empty.edges.is_empty()
+    let broken = vault.canvas.parse("{\"nodes\":[{\"id\":\"a\",\"type\":\"text\"},{\"id\":\"b\",\"type\":\"nope\"}]}") ?? vault.canvas.Board {}
+    assert broken.nodes.len() == 1
+}
+
+test "bounds and anchors cover every node" {
+    let b = vault.canvas.parse(SAMPLE) ?? vault.canvas.Board {}
+    let (l, t, r, bot) = b.bounds()
+    assert l == -20.0 && t == -20.0 && r == 540.0 && bot == 240.0
+    let n = b.nodes[0]
+    assert n.anchor(.Top) == (100.0, 0.0)
+    assert n.anchor(.Right) == (200.0, 40.0)
+    assert n.anchor(.Bottom) == (100.0, 80.0)
+    assert n.anchor(.Left) == (0.0, 40.0)
+}
+
+test "the camera frames, pans, zooms and picks" {
+    let b = vault.canvas.parse(SAMPLE) ?? vault.canvas.Board {}
+    let v = vault.canvas.View {}
+    v.frame(b, 800.0, 600.0)
+    assert v.zoom > 0.0 && v.zoom <= vault.canvas.MAX_ZOOM
+    let (sx, sy) = v.screen(260.0, 110.0, 800.0, 600.0)
+    assert std.f32.abs(sx - 400.0) < 0.01 && std.f32.abs(sy - 300.0) < 0.01
+    // Screen to world and back.
+    let (wx, wy) = v.world(123.0, 234.0, 800.0, 600.0)
+    let (rx, ry) = v.screen(wx, wy, 800.0, 600.0)
+    assert std.f32.abs(rx - 123.0) < 0.01 && std.f32.abs(ry - 234.0) < 0.01
+    // Wheel keeps the point under the pointer still.
+    let before = v.world(250.0, 180.0, 800.0, 600.0)
+    v.wheel(250.0, 180.0, 800.0, 600.0, 144.0)
+    let after = v.world(250.0, 180.0, 800.0, 600.0)
+    assert std.f32.abs(before.0 - after.0) < 0.01 && std.f32.abs(before.1 - after.1) < 0.01
+    // Press and drag moves the camera, a click selects the node.
+    let (cx, cy) = (v.cx, v.cy)
+    v.press(b, 10.0, 10.0, 800.0, 600.0, true, false)
+    v.move_to(mut b, 30.0, 20.0, 800.0, 600.0)
+    assert v.dragged && v.cx != cx && v.cy != cy
+    v.release(b, 30.0, 20.0, 800.0, 600.0)
+    v.fit = true
+    v.frame(b, 800.0, 600.0)
+    let (ax, ay) = v.screen(100.0, 40.0, 800.0, 600.0)
+    v.press(b, ax, ay, 800.0, 600.0, false, false)
+    v.release(b, ax, ay, 800.0, 600.0)
+    assert v.is_selected(0) && b.nodes[0].id == "a"
+}
+
+test "canvas marquee selects intersecting nodes and wheel scrolls without zooming" {
+    let b = vault.canvas.parse(SAMPLE) ?? vault.canvas.Board {}
+    let v = vault.canvas.View {}
+    v.frame(b, 800.0, 600.0)
+    let (x0, y0) = v.screen(-1.0, -1.0, 800.0, 600.0)
+    let (x1, y1) = v.screen(205.0, 85.0, 800.0, 600.0)
+    let (cx, cy, zoom) = (v.cx, v.cy, v.zoom)
+    v.press(b, x1, y1, 800.0, 600.0, false, false)
+    v.move_to(mut b, x0, y0, 800.0, 600.0)
+    assert v.cx == cx && v.cy == cy
+    v.release(b, x0, y0, 800.0, 600.0)
+    assert v.has_selected(b.nodes[0], 0)
+    assert !v.has_selected(b.nodes[1], 1)
+    v.scroll(0.0, 72.0)
+    assert v.zoom == zoom && v.cy > cy && v.cx == cx
+}
+
+test "editing canvas JSON keeps extension fields and can remove nodes" {
+    provide { vault.plugins.Js } {
+        let src = "{\"extra\":{\"large\":12345678901234567890},\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"x\":0,\"y\":0,\"width\":10,\"height\":5,\"note\":\"keep\"},{\"id\":\"b\",\"type\":\"text\",\"x\":5,\"y\":6,\"width\":7,\"height\":8}],\"edges\":[],\"tail\":\"x\"}"
+        let got = vault.canvas.edit_json(src, "[{\"id\":\"a\",\"x\":20.5,\"y\":30,\"width\":40,\"height\":20},{\"id\":\"b\",\"delete\":true}]") ?? ""
+        assert got.contains("\"large\":12345678901234567890")
+        assert got.contains("\"note\":\"keep\"") && got.contains("\"tail\":\"x\"")
+        let b = vault.canvas.parse(got) ?? vault.canvas.Board {}
+        assert b.nodes.len() == 1 && b.nodes[0].id == "a"
+        assert b.nodes[0].x == 20.5 && b.nodes[0].y == 30.0 && b.nodes[0].width == 40.0 && b.nodes[0].height == 20.0
+        assert vault.canvas.edit_json("bad", "[]").is_none()
+    }
+}
+
+test "selection, shift toggle, lasso, moving, resizing and delete" {
+    let b = vault.canvas.parse("{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},{\"id\":\"b\",\"type\":\"file\",\"x\":300,\"y\":0,\"width\":200,\"height\":100}]}") ?? vault.canvas.Board {}
+    let v = vault.canvas.View {}
+    v.frame(b, 800.0, 600.0)
+    let (ax, ay) = v.screen(100.0, 50.0, 800.0, 600.0)
+    let (bx, by) = v.screen(400.0, 50.0, 800.0, 600.0)
+    // Plain click selects one node; shift click adds and removes.
+    v.press(b, ax, ay, 800.0, 600.0, false, false)
+    v.release(b, ax, ay, 800.0, 600.0)
+    assert v.is_selected(0) && !v.is_selected(1)
+    v.press(b, bx, by, 800.0, 600.0, false, true)
+    v.release(b, bx, by, 800.0, 600.0)
+    assert v.is_selected(0) && v.is_selected(1) && v.selected_count() == 2
+    v.press(b, ax, ay, 800.0, 600.0, false, true)
+    v.release(b, ax, ay, 800.0, 600.0)
+    assert !v.is_selected(0) && v.is_selected(1)
+    // Drag a selected node moves only selected ones.
+    let (bx2, by2) = v.screen(400.0, 50.0, 800.0, 600.0)
+    v.press(b, bx2, by2, 800.0, 600.0, false, false)
+    let (tx, ty) = v.screen(420.0, 70.0, 800.0, 600.0)
+    let moved = v.move_to(mut b, tx, ty, 800.0, 600.0)
+    v.release(b, tx, ty, 800.0, 600.0)
+    assert moved && std.f32.abs(b.nodes[1].x - 320.0) < 0.01 && std.f32.abs(b.nodes[1].y - 20.0) < 0.01
+    assert b.nodes[0].x == 0.0
+    // Lasso selects intersecting non-group nodes.
+    let (l, t) = v.screen(-10.0, -10.0, 800.0, 600.0)
+    let (rr, bb) = v.screen(210.0, 110.0, 800.0, 600.0)
+    v.press(b, l, t, 800.0, 600.0, false, false)
+    v.move_to(mut b, rr, bb, 800.0, 600.0)
+    v.release(b, rr, bb, 800.0, 600.0)
+    assert v.is_selected(0) && !v.is_selected(1)
+    // Resize from right edge keeps the original 2:1 aspect ratio.
+    let (ex, ey) = v.screen(200.0, 50.0, 800.0, 600.0)
+    v.press(b, ex, ey, 800.0, 600.0, false, false)
+    let (rx, ry) = v.screen(260.0, 50.0, 800.0, 600.0)
+    let resized = v.move_to(mut b, rx, ry, 800.0, 600.0)
+    v.release(b, rx, ry, 800.0, 600.0)
+    assert resized && std.f32.abs(b.nodes[0].width - 260.0) < 0.1 && std.f32.abs(b.nodes[0].height - 130.0) < 0.1
+    // Delete removes the selected node.
+    let gone = b.delete_selected(v)
+    assert gone && b.nodes.len() == 1 && b.nodes[0].id == "b"
+}
+
+test "edge cursor hits report horizontal and vertical resize axes" {
+    let b = vault.canvas.parse("{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"x\":0,\"y\":0,\"width\":200,\"height\":100}]}") ?? vault.canvas.Board {}
+    let v = vault.canvas.View {}
+    v.frame(b, 800.0, 600.0)
+    let (rx, ry) = v.screen(200.0, 50.0, 800.0, 600.0)
+    let (cx, cy) = v.edge_at(b, rx, ry, 800.0, 600.0)
+    assert cx > 0 && cy == 0
+    let (tx, ty) = v.screen(100.0, 0.0, 800.0, 600.0)
+    let (ux, uy) = v.edge_at(b, tx, ty, 800.0, 600.0)
+    assert ux == 0 && uy < 0
+    let (mx, my) = v.screen(100.0, 50.0, 800.0, 600.0)
+    let (nx, ny) = v.edge_at(b, mx, my, 800.0, 600.0)
+    assert nx == 0 && ny == 0
+}

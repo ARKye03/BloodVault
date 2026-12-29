@@ -55,6 +55,11 @@ pub fn is_markdown(name: str) -> bool {
     n > 3 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, n - 3)..n], ".md")
 }
 
+pub fn is_canvas(name: str) -> bool {
+    let n = name.len()
+    n > 7 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, n - 7)..n], ".canvas")
+}
+
 /// The absolute path of `rel`, or `.None` when `rel` would leave `root`.
 pub fn resolve(root: str, rel: str) -> Option<str> {
     let safe = clean(rel)?
@@ -105,10 +110,12 @@ pub fn find_picture(files: Vec<str>, folder: str, name: str) -> Option<str> {
     if best < files.len() { .Some(files[best].clone()) } else { .None }
 }
 
-/// The last component without `.md`.
+/// The last component without `.md` or `.canvas`.
 pub fn stem(rel: str) -> str {
     let base = file_name(rel)
-    if is_markdown(base) { base[0..base.len() - 3].clone() } else { base }
+    if is_markdown(base) { base[0..base.len() - 3].clone() }
+    else if is_canvas(base) { base[0..base.len() - 7].clone() }
+    else { base }
 }
 
 pub fn file_name(rel: str) -> str {
