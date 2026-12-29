@@ -190,6 +190,7 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         if s.suggest is .Some(g) { suggestions(th, s, g, mut v) }
         if s.palette is .Some(_) { palette(th, s, mut v) }
         if !(s.dialog is .None) { dialog(th, s, mut v) }
+        if s.zoomed is .Some(slot) { zoom(th, s, slot, mut v) }
         keys(s, mut v)
     }
 }
@@ -279,10 +280,13 @@ priv fn side(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let w = vault.app.SIDE_W
     let back = v.style(ui.Style { bg: .Some(rgb(th.back)) })
     v.col("side", ui.Box { w: fixed(w), h: .Fill, style: back }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, gap: 2.0, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+        // A Mac draws the window buttons over the top left corner.
+        let lead: f32 = if s.mac { 78.0 } else { 16.0 }
+        let room = w - 100.0 - lead
+        v.row("head", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, gap: 2.0, pad: ui.Insets { left: lead, right: 8.0 } }) { mut v =>
             v.col("name", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                let name = fit(mut v, vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/')), w - 116.0, 13.5, 2)
-                put(mut v, name, 0.0, 20.0, w - 116.0, 13.5, 2, th.text)
+                let name = fit(mut v, vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/')), room, 13.5, 2)
+                put(mut v, name, 0.0, 20.0, room, 13.5, 2, th.text)
             }
             icon_button(th, mut v, "new", "New note", .Plus, false, .NewNote)
             icon_button(th, mut v, "reload", "Read the folder again", .Reload, false, .Rescan)
@@ -637,7 +641,8 @@ priv fn tabs(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let bg = v.style(ui.Style { bg: .Some(rgb(th.back)) })
     let h = vault.app.TABS_H
     let p = s.panes()
-    v.row("tabs", ui.Box { w: .Fill, h: fixed(h), align: .Center, pad: ui.Insets { left: 6.0, right: 6.0 }, style: bg }) { mut v =>
+    let lead: f32 = if s.mac && !s.side_open { 78.0 } else { 6.0 }
+    v.row("tabs", ui.Box { w: .Fill, h: fixed(h), align: .Center, pad: ui.Insets { left: lead, right: 6.0 }, style: bg }) { mut v =>
         icon_button(th, mut v, "side", "Toggle the sidebar", .Side, s.side_open, .ToggleSide)
         v.spacer("gap", fixed(6.0), fixed(1.0))
         let n = s.tabs.len()
@@ -820,6 +825,7 @@ priv fn page_line(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, t
             .Chart(at) => chart(th, mut v, s.tabs[tab].page.drawings[at], x + std.num.max((l.w - s.tabs[tab].page.drawings[at].w) / 2.0, 0.0), l.h)
             .Pic { slot, w } => v.col("pic", ui.Box { w: fixed(x + w), h: fixed(l.h), pad: ui.Insets { left: x, top: 6.0 } }) { mut v =>
                 v.image("image", ui.Size { w, h: l.h - 12.0 }, ui.ImageId { raw: slot.to_u32() })
+                v.on_click(.Zoom(slot))
             }
             _ => {}
         }
@@ -1650,6 +1656,20 @@ priv fn no_hits(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, que
             put(mut v, "Nothing matches.", 14.0, 20.0, w - 32.0, 13.0, 0, th.soft)
         }
     }
+}
+
+/// A picture of a note over the whole window. A click or Escape closes it.
+priv fn zoom(th: Look, s: vault.app.State, slot: u64, mut v: ui.View<vault.app.Msg>) {
+    let w: f32 = 0.0
+    let h: f32 = 0.0
+    for p in s.pictures { if p.slot == slot { w = p.w; h = p.h } }
+    if w <= 0.0 || h <= 0.0 { return }
+    let k = std.num.min(std.num.min((s.w - 64.0) / w, (s.h - 64.0) / h), 1.0)
+    let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(th.back, 0.96)) })
+    v.col("zoom", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: back }) { mut v =>
+        v.image("shown", ui.Size { w: w * k, h: h * k }, ui.ImageId { raw: slot.to_u32() })
+    }
+    v.on_click(.Escape)
 }
 
 priv fn dialog(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {

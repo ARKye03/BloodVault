@@ -141,6 +141,8 @@ pub enum Msg {
     ToggleTheme
     /// The mouse went over text, a link or something else.
     Pointer { shape: u8 }
+    /// Show the picture uploaded as `slot` over the whole window.
+    Zoom { slot: u64 }
     GraphPress { x: f32, y: f32 }
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
@@ -323,6 +325,13 @@ pub struct State {
     pub light: bool = false
     /// The shape the mouse pointer should have.
     pub pointer: u8 = 0
+    /// The picture shown large, by the slot it was uploaded to.
+    pub zoomed: Option<u64> = .None
+    /// How far down each note was read, so it opens there again. The last one left is at the end.
+    pub places: Vec<(str, f32)> = []
+    /// The note in front and how far down it is, until another takes its place.
+    priv reading: str = ""
+    priv reading_y: f32 = 0.0
     /// Keys are named the way a Mac names them.
     pub mac: bool = false
     pub actions: Vec<Action> = []
@@ -572,6 +581,7 @@ pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, 
         path: path.clone(), buf: vault.edit.Buffer.new(d.text.clone()), saved: d.text.clone()
         crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp, mode: mode ?? keep
     }
+    if line is .None { t.read_y = s.place_of(path) }
     if line is .Some(n) { t.jump_to(n) }
     if s.tabs.is_empty() {
         s.tabs.push(move t)
@@ -591,6 +601,7 @@ pub fn State.session(s: State) -> str {
         out.push(if i == s.active { marks.1 } else { marks.0 })
         out.push("\t${s.tabs[i].path}\n")
     }
+    for (path, y) in s.places { out.push("@\t${y.to_u64()}\t$path\n") }
     out
 }
 
@@ -627,6 +638,8 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     if same { return }
     s.root = root.clone()
     s.tabs.clear()
+    s.places.clear()
+    s.reading = ""
     s.active = 0
     s.closed.clear()
     s.past.clear()
@@ -1123,6 +1136,7 @@ priv fn State.follow_editor(mut s: State) {
 }
 
 priv fn State.leave_overlay(mut s: State) -> bool {
+    if s.zoomed is .Some(_) { s.zoomed = .None; return true }
     if s.suggest is .Some(_) { s.suggest = .None; return true }
     if !(s.dialog is .None) { s.dialog = .None; return true }
     if s.palette is .Some(_) { s.palette = .None; return true }
@@ -1257,6 +1271,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReplaceAll => s.replace_all()
         .ToggleTheme => { s.light = !s.light; s.jobs.push(.Theme) }
         .Pointer(shape) => s.pointer = shape
+        .Zoom(slot) => s.zoomed = .Some(slot)
         .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
             s.inserting = false
             s.commanding = true
@@ -1858,7 +1873,35 @@ priv fn State.rebuild_backs(mut s: State) {
 
 /// Brings every derived view up to date with the text, the index and the window size. Returns
 /// whether anything on screen moved or changed.
+/// Keeps the reading position of the note in front once it is left.
+pub fn State.follow_place(mut s: State) {
+    let path: str = if s.tabs.is_empty() { "" } else { s.tabs[s.active].path.clone() }
+    let y: f32 = if s.tabs.is_empty() { 0.0 } else { s.tabs[s.active].read_y }
+    if path != s.reading && !s.reading.is_empty() { s.keep_place(s.reading.clone(), s.reading_y) }
+    s.reading = path
+    s.reading_y = y
+}
+
+/// Remembers that `path` was left `y` down. The top needs no memory.
+pub fn State.keep_place(mut s: State, path: str, y: f32) {
+    for i in 0..s.places.len() {
+        if s.places[i].0 == path {
+            let _ = s.places.remove(i) catch { NotFound {} => return }
+            break
+        }
+    }
+    if y < 1.0 { return }
+    if s.places.len() >= 200 { let _ = s.places.remove(0) catch { NotFound {} => return } }
+    s.places.push((path.clone(), y))
+}
+
+pub fn State.place_of(s: State, path: str) -> f32 {
+    for (p, y) in s.places { if p == path { return y } }
+    0.0
+}
+
 pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vault.page.Metrics } {
+    s.follow_place()
     let (ix, folds, tag, path) = (s.tree_key.ix, s.tree_key.folds, s.tree_key.name.clone(), s.backs_key.name.clone())
     let (tree_y, backs_y) = (s.tree_y, s.backs_y)
     s.rebuild_tree()

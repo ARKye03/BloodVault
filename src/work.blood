@@ -187,7 +187,19 @@ priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sy
 /// Opens the tabs `session` lists. Only notes the vault holds are opened.
 pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
     let front: u64 = 0
+    // Where each note was left comes first, so the tabs open there.
     for line in session.split("\n") {
+        if !line.starts_with("@\t") { continue }
+        let y: f32 = 0.0
+        let i: u64 = 2
+        while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' && i < 10 {
+            y = y * 10.0 + (line.byte(i) - '0').to_f32()
+            i += 1
+        }
+        if i + 1 < line.len() && line.byte(i) == '\t' { s.keep_place(line[i + 1..line.len()].clone(), y) }
+    }
+    for line in session.split("\n") {
+        if line.starts_with("@") { continue }
         if s.tabs.len() >= TABS_KEPT { break }
         if line.len() < 3 || line.byte(1) != '\t' { continue }
         let path: str = line[2..line.len()].clone()
