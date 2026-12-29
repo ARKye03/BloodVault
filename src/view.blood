@@ -227,6 +227,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('k'), ctrl, .Palette)
     v.key(.Char('p'), ctrl, .Commands)
     v.key(.Char('n'), ctrl, .NewNote)
+    v.key(.Char('n'), both, .FolderEdit(""))
     v.key(.Char('s'), ctrl, .Save)
     v.key(.Char('e'), ctrl, .ToggleMode)
     v.key(.Char('w'), ctrl, .CloseActive)
@@ -375,6 +376,12 @@ priv fn tree_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i:
                 icon(th, mut v, "i", if open { .Down } else { .Right }, th.muted)
             }
             v.on_click(.Fold(path.clone()))
+            let folder = path.clone()
+            v.on_input { move e => match e.kind {
+                .Down { button: .Right, clicks: _ } => .Send(.FolderEdit(folder.clone()))
+                .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Tree, by: dy })
+                _ => .Pass
+            } }
         }
         .Note { path, depth } => {
             let on = !s.tabs.is_empty() && s.tabs[s.active].path == path
@@ -1702,6 +1709,21 @@ priv fn dialog(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let text = v.style(ui.Style { overlay: true, font: ui.Font.sized(13.5, 0), color: .Some(rgb(th.soft)) })
             match s.dialog {
                 .None => {}
+                .Folder { old, name, error } => {
+                    let new = old.is_empty()
+                    v.text("head", if new { "New folder" } else { "Rename or move folder" }, head)
+                    let field = v.style(ui.Style { overlay: true, ..field_style(th) })
+                    v.field("name", "Folder path", name, ui.FieldSpec { w: .Fill, h: fixed(36.0), style: field }, { move t => .FolderName(t) })
+                    v.on_key(.Enter, ui.Mods {}, .FolderOk)
+                    v.on_key(.Escape, ui.Mods {}, .Escape)
+                    v.text("hint", if error.is_empty() { "Use a slash for nested folders. Paths in notes stay as written." } else { error.clone() }, text)
+                    buttons(th, mut v, if new { "Create" } else { "Rename" }, .FolderOk, if new { .None } else { .Some("Delete") }, .FolderTrash)
+                }
+                .RemoveFolder(path) => {
+                    v.text("head", "Move folder to trash?", head)
+                    v.text("text", "$path and everything inside it will move to .trash.", text)
+                    buttons(th, mut v, "Move to trash", .Answer(.Delete), .None)
+                }
                 .Name { from, text: value, error } => {
                     v.text("head", if from is .Some(_) { "Rename note" } else { "New note" }, head)
                     let field = v.style(ui.Style { overlay: true, ..field_style(th) })

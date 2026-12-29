@@ -254,3 +254,39 @@ pub fn rename(root: str, from: str, to: str) -> Option<str> needs { std.sys.Fs }
         .None
     } catch { std.sys.IoError { kind, path } => .Some(why(std.sys.IoError { kind, path })) }
 }
+
+/// Folder operations use the same containment checks as note operations.
+pub fn folder_name(raw: str) -> Option<str> {
+    let name = vault.path.clean(raw)?
+    for part in name.split("/") { if vault.path.is_ignored_dir(part.clone()) { return .None } }
+    .Some(name)
+}
+
+/// Empty source creates a folder. Only an explicit trash request can remove one.
+pub fn change_folder(root: str, old: str, name: str, remove: bool) -> Option<str> needs { std.sys.Fs } {
+    try {
+        if !old.is_empty() {
+            if folder_name(old) != .Some(old.clone()) { return .Some("Invalid folder") }
+            let before = locate(root, old)?
+            if !(std.sys.Fs.stat(before)?.kind is .Dir) { return .Some("The folder has moved") }
+        }
+        if remove {
+            if old.is_empty() { return .Some("Choose a folder first") }
+            let base = "$TRASH/${vault.path.file_name(old)}"
+            let dest = base.clone()
+            for i in 2..1002 {
+                if !std.sys.Fs.exists(locate(root, dest)?)? { return rename(root, old, dest) }
+                dest = "$base $i"
+            }
+            return .Some("Too many folders with that name in the trash")
+        }
+        let rel = folder_name(name) ?? ""
+        if rel.is_empty() { return .Some("Choose a folder inside the vault") }
+        if !old.is_empty() && std.text.lower(rel).starts_with("${std.text.lower(old)}/") { return .Some("A folder cannot move into itself") }
+        let full = locate(root, rel)?
+        if std.sys.Fs.exists(full)? { return .Some("That name is already taken") }
+        if !old.is_empty() { return rename(root, old, rel) }
+        std.sys.Fs.make_dir_all(full)?
+        .None
+    } catch { std.sys.IoError { kind, path } => .Some(why(std.sys.IoError { kind, path })) }
+}

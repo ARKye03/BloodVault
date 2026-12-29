@@ -111,6 +111,10 @@ pub enum Msg {
     FindText { text: str }
     FindNext { back: bool }
     NewNote
+    FolderEdit { path: str }
+    FolderName { text: str }
+    FolderOk
+    FolderTrash
     Rename
     Delete
     /// Read the folder again, quietly.
@@ -173,6 +177,7 @@ pub enum Job {
     /// Read the folder again and only change what is on screen if something changed there.
     Refresh
     Trash { path: str }
+    FolderChange { old: str, name: str, remove: bool }
     /// Flip the box on `line` of `path`, if it still says `text`.
     Tick { path: str, line: u32, text: str }
     Url { url: str }
@@ -200,6 +205,8 @@ pub enum Dialog {
     Conflict { path: str }
     /// Asking before `path` goes to the trash.
     Delete { path: str }
+    Folder { old: str, name: str, error: str }
+    RemoveFolder { path: str }
     Name { from: Option<str>, text: str, error: str }
 }
 
@@ -1363,6 +1370,21 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.show_hit()
         }
+        .FolderEdit(path) => if !s.root.is_empty() && s.dialog is .None {
+            s.palette = .None
+            s.dialog = .Folder { old: path.clone(), name: path, error: "" }
+            cmds.focus(name_id())
+        }
+        .FolderName(text) => if s.dialog is .Folder { old, name: _, error: _ } {
+            s.dialog = .Folder { old: old.clone(), name: text, error: "" }
+        }
+        .FolderOk => if s.dialog is .Folder { old, name, error: _ } {
+            if old == name && !old.is_empty() { s.dialog = .None }
+            else { s.jobs.push(.FolderChange { old: old.clone(), name: name.clone(), remove: false }) }
+        }
+        .FolderTrash => if s.dialog is .Folder { old, name: _, error: _ } && !old.is_empty() {
+            s.dialog = .RemoveFolder(old.clone())
+        }
         .NewNote => if !s.root.is_empty() && s.dialog is .None {
             let dir = vault.path.folder(s.active_path())
             s.palette = .None
@@ -1490,6 +1512,7 @@ priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
     let out: Vec<(str, str, str)> = [
         ("open", "Open or search a note", "Ctrl+O"),
         ("new-tab", "Open a note in a new tab", "Ctrl+T"),
+        ("new-folder", "New folder", "Ctrl+Shift+N"),
         ("new", "New note", "Ctrl+N"),
         ("calendar", "Show calendar", "Ctrl+Shift+D"),
         ("today", "Open today's note", "Ctrl+D"),
@@ -1521,6 +1544,7 @@ priv fn command_msg(id: str) -> Msg {
     match id {
         "open" => .Palette
         "new-tab" => .NewTab
+        "new-folder" => .FolderEdit("")
         "new" => .NewNote
         "calendar" => .Calendar(0)
         "today" => .Today
@@ -1818,6 +1842,7 @@ priv fn State.answer(mut s: State, choice: Choice) {
             if choice == .Overwrite { s.jobs.push(.Save { path: path.clone(), force: true }) }
             else if choice == .Reload { s.jobs.push(.Reload(path.clone())) }
         }
+        .RemoveFolder(path) => if choice == .Delete { s.jobs.push(.FolderChange { old: path.clone(), name: "", remove: true }) }
         .Delete(path) => if choice == .Delete { s.jobs.push(.Trash(path.clone())) }
         _ => {}
     }

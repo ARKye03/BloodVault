@@ -282,6 +282,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             .Failed(why) => s.name_error(why)
             .Conflict => {}
         }
+        .FolderChange { old, name, remove } => folder_change(mut s, old, name, remove)
         .Rename { from, to } => rename(mut s, from, to)
         .Reload(path) => {
             let d = vault.disk.open(s.root, path) catch {
@@ -592,4 +593,39 @@ priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
     let found = vault.search.run(s.ix, raw)
     s.search_ms = .Some(t.elapsed_ns().to_f64() / 1.0e6)
     s.results = move found
+}
+
+/// Never leave an open tab pointing at an old path after moving a directory.
+priv fn folder_change(mut s: vault.app.State, old: str, name: str, remove: bool) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    let prefix = "$old/"
+    let dest = vault.disk.folder_name(name) ?? ""
+    let error: Option<str> = if !old.is_empty() && !s.ix.folders.contains(old) { .Some("This folder is no longer in the vault") }
+        else if !old.is_empty() && s.dirty_tabs() > 0 { .Some("Save your changes before moving a folder") }
+        else { vault.disk.change_folder(s.root, old, dest, remove) }
+    if error is .Some(why) {
+        if remove { s.say(why, true) } else { s.dialog = .Folder { old: old.clone(), name: name.clone(), error: why } }
+        return
+    }
+    s.dialog = .None
+    if !old.is_empty() {
+        let n = s.tabs.len()
+        for j in 0..n {
+            let at = n - j - 1
+            if !s.tabs[at].path.starts_with(prefix) { continue }
+            if remove { s.close_tab(at) } else {
+                let path = s.tabs[at].path.clone()
+                s.tabs[at].path = "$dest/${path[prefix.len()..path.len()]}"
+            }
+        }
+        let past = std.mem.replace(mut s.past, [])
+        for path in move past {
+            if !path.starts_with(prefix) { s.past.push(move path) }
+            else if !remove { s.past.push("$dest/${path[prefix.len()..path.len()]}") }
+        }
+        s.past_at = if s.past.is_empty() { 0 } else { s.past.len() - 1 }
+        s.closed.clear()
+    }
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.say("Folder changed. Press F5 to reload", true); return } }
+    s.loaded(s.root.clone(), got)
+    if remove { s.say("Moved $old to .trash") } else { s.say("Saved folder $dest") }
 }
