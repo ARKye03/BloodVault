@@ -170,6 +170,19 @@ priv fn pie(data: Data, width: f32) -> Option<vault.flow.Drawing> needs { vault.
         }
         start += sweep
     }
+    // A hundred slivers meeting at the centre leave a smudge there. A few wide wedges go over it.
+    start = -TURN / 4.0
+    for i in 0..values.len() {
+        let sweep = values[i] / total * TURN
+        let wide = (sweep / 1.2).to_u64() + 1
+        for k in 0..wide {
+            let a = start + sweep * k.to_f32() / wide.to_f32()
+            let b = start + sweep * (k + 1).to_f32() / wide.to_f32() + 0.008
+            let m = r * 0.6
+            d.tris.push(vault.flow.Tri { ax: cx, ay: cy, bx: cx + m * std.f32.cos(a), by: cy + m * std.f32.sin(a), cx: cx + m * std.f32.cos(b), cy: cy + m * std.f32.sin(b), ink: series_ink(i) })
+        }
+        start += sweep
+    }
     let lx = cx + r + 36.0
     let widest: f32 = 0.0
     for i in 0..values.len() {
