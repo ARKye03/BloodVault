@@ -136,11 +136,26 @@ pub fn open(root: str, rel: str) -> Doc needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 /// A settings file of the vault, or empty when there is none to read.
-pub fn setting(root: str, rel: str) -> str needs { std.sys.Fs } {
+pub fn setting(root: str, rel: str) -> str needs { std.sys.Fs } { text(root, rel, 65536) }
+
+/// A file of the vault as text, or empty when it cannot be read or is longer than `max`.
+pub fn text(root: str, rel: str, max: u64) -> str needs { std.sys.Fs } {
     try {
-        let data = std.sys.Fs.read_regular_bounded(locate(root, rel)?, 65536)?
+        let data = std.sys.Fs.read_regular_bounded(locate(root, rel)?, max)?
         std.text.from_utf8_lossy(data.view_of())
     } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Names of the folders inside `rel`. Links are not followed.
+pub fn folders(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    try {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(locate(root, rel)?)?
+        for e in entries {
+            if e.kind is .Dir && vault.path.clean(e.name).is_some() { out.push(e.name.clone()) }
+        }
+    } catch { std.sys.IoError { .. } => {} }
+    out
 }
 
 /// Larger pictures are not shown.
