@@ -179,3 +179,16 @@ test "a picture that is not there shows its name, and nothing comes from the web
     assert p.text.contains("gone.png") && p.text.contains("alt text")
     assert p.wanted.len() == 1 && p.wanted[0] == "gone.png"
 }
+
+test "code is coloured by its language without losing a byte" {
+    let p = lay("```rust\nlet n = 42 // count\n```\n", 600.0)
+    let line = p.lines[0]
+    let back = ""
+    for s in line.segs { back.push(s.text) }
+    assert back == "let n = 42 // count"
+    assert line.segs[0].text == "let" && line.segs[0].look.ink == .Keyword
+    let last = line.segs.len() - 1
+    assert line.segs[last].text == "// count" && line.segs[last].look.ink == .Comment
+    let plain = lay("```\nlet n = 42\n```\n", 600.0)
+    assert plain.lines[0].segs.len() == 1 && plain.lines[0].segs[0].look.ink == .Code
+}
