@@ -1,5 +1,30 @@
 namespace vault
 
+test "idle windows leave other renderers and quiet Radeon drivers alone" {
+    let other = RadeonIdle {}
+    other.sample(100, -1)
+    assert other.checked && !other.redraw(100)
+    let quiet = RadeonIdle {}
+    quiet.sample(100, 50)
+    quiet.sample(150, 100)
+    assert !quiet.checked
+    quiet.sample(650, 116)
+    assert quiet.checked && !quiet.redraw(650)
+}
+
+test "a busy Radeon worker gets one bounded run of frames" {
+    let idle = RadeonIdle {}
+    idle.sample(700, 1200)
+    idle.sample(1200, 1600)
+    assert idle.checked
+    let slow = idle
+    assert slow.redraw(1200) && !slow.redraw(4200)
+    for i in 0..160 { assert idle.redraw(1200 + i) }
+    assert !idle.redraw(1360)
+    idle.sample(1900, 2300)
+    assert !idle.redraw(1900)
+}
+
 test "only a folder or nothing opens the window" {
     assert parse([]) == .Open { folder: "" }
     assert parse(["C:/notes"]) == .Open { folder: "C:/notes" }

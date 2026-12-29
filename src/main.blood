@@ -7,6 +7,41 @@ priv const USAGE: str = "usage: bloodvault [FOLDER]\n       bloodvault --bench F
 @derive(Copy, Eq, Show)
 priv enum Win { Main }
 
+priv extern service Radeon {
+    fn cpu_ms() -> i64 = "bv_radeon_cpu_ms"
+}
+
+// Some AMD drivers keep a worker spinning until enough frames have been
+// presented (GPUOpen-Drivers/AMD-Gfx-Drivers#106). Check the first long
+// wait, after indexing. Only a busy process gets a single burst of frames.
+@derive(Copy)
+pub struct RadeonIdle {
+    pub checked: bool = false
+    priv since: u64 = 0
+    priv cpu: i64 = -1
+    priv frames: u64 = 0
+}
+
+pub fn RadeonIdle.sample(mut idle: RadeonIdle, now: u64, cpu: i64) {
+    if idle.checked { return }
+    if cpu < 0 { idle.checked = true; return }
+    let elapsed = now - idle.since
+    if idle.cpu >= 0 && elapsed >= 400 {
+        idle.checked = true
+        // Ignore timer noise and occasional background work below 10% of a core.
+        // On Radeon 31.0.21925.1001, 120 turns still spun and 135 settled.
+        if cpu >= idle.cpu && (cpu - idle.cpu).to_u64() >= elapsed / 10 { idle.frames = 160 }
+    }
+    idle.since = now
+    idle.cpu = cpu
+}
+
+pub fn RadeonIdle.redraw(mut idle: RadeonIdle, now: u64) -> bool {
+    if idle.frames == 0 || now - idle.since >= 3000 { return false }
+    idle.frames -= 1
+    true
+}
+
 /// A closed pipe is the reader's choice, not a failure of ours.
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return } }
 priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -26,11 +61,11 @@ priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
     sh.on_change { info => .Window { w: info.w, h: info.h } }
 }
 
-priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js, Radeon } {
     let r = ui.app.Runner.open<Win, vault.app.Msg>()
     r.font(vault.page.ITALIC, "SegoeUI-Italic")
     r.font(vault.page.BOLD_ITALIC, "SegoeUI-BoldItalic")
-    // Wake now and then for the memory figure. A frame is drawn only when it changed.
+    // Wake now and then for the memory figure.
     r.set_idle_wait_ms(2000)
     let s = vault.app.State.new()
     s.light = vault.work.light_kept()
@@ -44,6 +79,7 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let grab = false
     let focused = true
     let quiet = vault.app.Quiet {}
+    let idle = RadeonIdle { checked: !std.os.windows() }
     let session = ""
     let shown: u8 = 0
     let clock = std.time.Timer.start()
@@ -89,9 +125,15 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
         // The editor can only take the keyboard once a frame has drawn it.
         if grab { grab = false; let _ = r.send(mut s, .Main, .Grab, vault.app.update) }
         if s.grab { s.grab = false; grab = true; dirty = true }
+        let now_ms = clock.elapsed_ns() / 1000000
+        if !idle.checked {
+            // Don't count work between waits (for example, a vault refresh).
+            if dirty { idle = RadeonIdle {} } else { idle.sample(now_ms, Radeon.cpu_ms()) }
+        }
+        if idle.redraw(now_ms) { dirty = true }
         if dirty { r.invalidate_all(); r.wake_now() }
         // Look more often while there is text to write.
-        r.set_idle_wait_ms(if s.unsaved_mark() != 0 { 200 } else { 2000 })
+        r.set_idle_wait_ms(if s.unsaved_mark() != 0 { 200 } else if !idle.checked { 500 } else { 2000 })
         if s.done { r.request_quit() }
     }
     r.close()
@@ -157,7 +199,7 @@ pub fn main() -> u8 {
                 let root = if folder.is_empty() { vault.work.last_vault() } else {
                     vault.work.tidy(std.sys.Fs.resolve(folder) catch { std.sys.IoError { .. } => folder.clone() })
                 }
-                provide { ui.WindowHost, ui.desktop.Host.Live, vault.plugins.Js } { window(root) }
+                provide { ui.WindowHost, ui.desktop.Host.Live, vault.plugins.Js, Radeon } { window(root) }
             }
         }
     }
