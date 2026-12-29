@@ -192,16 +192,16 @@ BloodVault 0.7.0 and Obsidian 1.16.2 on 5,000 generated notes (10 MB). Ryzen 5 5
 | | BloodVault | Obsidian |
 | :--- | ---: | ---: |
 | Size on disk | 5.7 MB | 406.4 MB |
-| First window, median of 5 | 254.8 ms | 1,143.1 ms |
-| Vault on screen, median of 5 | 664.9 ms | 1,537.5 ms |
-| First index, median of 5 | 89.7 ms | 6,286.8 ms |
-| Text search, median of 5 queries | 1.7 ms | 23.0 ms |
-| Working set at rest, median of 3 | 219.8 MB | 572.6 MB |
-| Private memory at rest, median of 3 | 241.6 MB | 458.3 MB |
-| Idle CPU, median of 3 (% of one core) | 90.62% | 1.95% |
+| First window, median of 5 | 127.1 ms | 733.3 ms |
+| Vault on screen, median of 5 | 315.5 ms | 1,073.6 ms |
+| First index, median of 5 | 105.5 ms | 4,698.3 ms |
+| Text search, median of 5 queries | 2.7 ms | 20.7 ms |
+| Working set at rest, median of 3 | 219.9 MB | 570.0 MB |
+| Private memory at rest, median of 3 | 241.4 MB | 465.4 MB |
+| Idle CPU, median of 3 (% of one core) | 0.00% | 0.00% |
 | Processes | 1 | 4 |
 
-[Raw measurements](bench/results-0.7.0-2026-12-29.jsonl). Each app got one warm-up launch. Indexing was measured separately with a fresh Obsidian profile. Obsidian indexes more kinds of data and keeps a cache. Size on disk counts its installed folder, excluding the separate profile update. Memory sums the app's processes after 15 seconds. MB are decimal.
+[Raw measurements](bench/results-0.7.0-2026-12-29-radeon.jsonl). Each app got one warm-up launch. Indexing was measured separately with a fresh Obsidian profile. Obsidian indexes more kinds of data and keeps a cache. Size on disk counts its installed folder, excluding the separate profile update. Memory sums the app's processes after 15 seconds. Idle CPU measures the next four seconds. MB are decimal.
 
 All five searches returned matching note counts. BloodVault times the search function. Obsidian times its search pane through completion, including collecting matches inside each note. These timings cover different amounts of work.
 
@@ -223,7 +223,7 @@ dist/bloodvault.exe --bench bench/vault "dv:LIST FROM #garden" "dv:TABLE created
 python bench/bench.py --out bench/results.jsonl
 ```
 
-Idle CPU was high on this PC. In [a separate check](bench/idle-0.7.0.json), one five-second sample per build after seven seconds of settling gave 91.2% of one core for 0.6.0, 35.6% for 0.7.0 and 0% for 0.7.0 with software rendering (`BLOOD_UI_FORCE_WARP=1`). The cause of the variation is unconfirmed.
+Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0-2026-12-29.jsonl) on this PC. A separate trace pointed to a worker in the AMD display driver (`amdxc64.dll`, driver package 31.0.21925.1001). BloodVault now checks CPU use during the first quiet interval with that driver loaded. If it reaches 10% of a core, the window requests up to 160 redraws once, for at most three seconds. Hardware acceleration stays on. The table above includes this change.
 
 ## What stays inside the folder
 
