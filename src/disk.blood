@@ -2,6 +2,16 @@
 /// replaces content the app has not seen.
 namespace vault.disk
 
+pub shareable extern service Birth {
+    fn read(path: [u8]) -> i64 = "bv_birth"
+}
+
+priv fn birth(full: str) -> Option<std.time.DateTime> needs { std.sys.Clock, Birth } {
+    let ns = Birth.read(full)
+    if ns == 0 { return .None }
+    .Some(std.time.local(std.time.Timestamp { ns }) catch { std.sys.IoError { .. } => return .None })
+}
+
 pub struct Loaded {
     pub index: vault.index.Index
     /// Files left out: too large or unreadable.
@@ -72,13 +82,14 @@ priv fn list(root: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
 
 priv enum Read { Note { note: vault.index.Note }, Skipped { path: str } }
 
-priv fn read_one(root: str, rel: str) -> Read needs { std.sys.Fs, std.sys.Clock } {
+priv fn read_one(root: str, rel: str) -> Read needs { std.sys.Fs, std.sys.Clock, Birth } {
     let full = vault.path.resolve(root, rel) ?? ""
     if full.is_empty() { return .Skipped(rel.clone()) }
     let data = std.sys.Fs.read_regular_bounded(full, vault.index.MAX_NOTE_BYTES) catch {
         std.sys.IoError { .. } => return .Skipped(rel.clone())
     }
     let note = vault.index.Note.new(rel, std.text.from_utf8_lossy(data.view_of()))
+    note.created = birth(full)
     note.modified = modified(full)
     .Note(move note)
 }
@@ -90,7 +101,7 @@ pub fn modified(full: str) -> str needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Reads and indexes every note below `root` on all cores.
-pub fn load(root: str) -> Loaded needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn load(root: str) -> Loaded needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Birth } fails { std.sys.IoError } {
     let t = std.time.Timer.start()
     let tree = list(root)?
     let list_ns = t.elapsed_ns()
@@ -119,6 +130,11 @@ priv fn locate(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.
         fail std.sys.IoError { kind: .Denied, path: rel.clone() }
     }
     full
+}
+
+pub fn created(root: str, path: str) -> Option<std.time.DateTime> needs { std.sys.Clock, std.sys.Fs, Birth } {
+    let full = locate(root, path) catch { std.sys.IoError { .. } => return .None }
+    birth(full)
 }
 
 pub fn decode(data: [u8]) -> Doc {

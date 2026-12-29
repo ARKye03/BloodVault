@@ -12,6 +12,7 @@ pub struct Note {
     pub path: str
     /// File name without the extension.
     pub name: str
+    pub created: Option<std.time.DateTime> = .None
     pub modified: str = ""
     pub text: str
     /// Folded name, path and text.
