@@ -31,7 +31,7 @@ pub layer Metrics.Grid: Metrics {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Ink { Body, Strong, Muted, Link, Missing, Tag, Code, Accent }
+pub enum Ink { Body, Strong, Muted, Link, Missing, Tag, Code, Accent, Keyword, Text, Comment, Number, Type, Call }
 
 @derive(Copy, Eq, Show)
 pub struct Look {
@@ -626,19 +626,64 @@ pub fn heading_size(level: u64) -> (f32, f32) {
     }
 }
 
-priv fn Flow.code(mut f: Flow, text: str, mut fonts: Fonts) needs { Metrics } {
+/// The colour of a token. What has none of its own keeps the colour of code.
+priv fn ink_of_tone(tone: syntax.Tone) -> Ink {
+    match tone {
+        .Keyword => .Keyword
+        .StringLit => .Text
+        .Comment => .Comment
+        .Number | .Constant => .Number
+        .Type => .Type
+        .Function => .Call
+        .Addition => .Text
+        .Deletion => .Keyword
+        _ => .Code
+    }
+}
+
+/// The runs of one colour in `body`, in order and covering it, as `(end, ink)`.
+priv fn painted(body: str, lang: str) -> Vec<(u64, Ink)> {
+    let out: Vec<(u64, Ink)> = []
+    let lexer = syntax.start(lang)
+    let spans: Vec<syntax.Span> = []
+    let at: u64 = 0
+    for line in body.split("\n") {
+        spans.clear()
+        syntax.lex_line(mut lexer, line, mut spans)
+        for s in spans {
+            let ink = ink_of_tone(s.tone)
+            let n = out.len()
+            if n > 0 && out[n - 1].1 == ink { out[n - 1].0 = at + s.end } else { out.push((at + s.end, ink)) }
+        }
+        at += line.len() + 1
+        // The newline is never drawn, so it can go with whatever came before it.
+        let n = out.len()
+        if n > 0 { out[n - 1].0 = at } else { out.push((at, Ink.Code)) }
+    }
+    out
+}
+
+priv fn Flow.code(mut f: Flow, text: str, mut fonts: Fonts, lang: str = "") needs { Metrics } {
     let look = Look { face: MONO, size: CODE_PT, ink: .Code }
     let cell = fonts.advance(109, MONO, CODE_PT)
     let cols = std.num.max((std.num.max(f.right - f.left - 32.0, 80.0) / cell).to_u64(), 8)
     let kept = std.text.trim_end_view(text).len()
     let body: str = text[0..kept].clone().replace("\t", "    ")
     let rows = vault.edit.wrap(body, cols)
+    let colors = painted(body, lang)
+    let next: u64 = 0
     for i in 0..rows.len() {
         let r = rows[i]
         let segs: Vec<Seg> = []
-        if r.end > r.start {
-            let t: str = body[r.start..r.end].clone()
-            segs.push(Seg { x: 16.0, y: 0.0, w: vault.edit.cols_between(body, r.start, r.end).to_f32() * cell, text: move t, look, at: 0, xs: [] })
+        let from = r.start
+        while from < r.end {
+            while next + 1 < colors.len() && colors[next].0 <= from { next += 1 }
+            let to = if next < colors.len() && colors[next].0 > from { std.num.min(colors[next].0, r.end) } else { r.end }
+            let t: str = body[from..to].clone()
+            let x = 16.0 + vault.edit.cols_between(body, r.start, from).to_f32() * cell
+            let ink: Ink = if next < colors.len() { colors[next].1 } else { .Code }
+            segs.push(Seg { x, y: 0.0, w: vault.edit.cols_between(body, from, to).to_f32() * cell, text: move t, look: Look { ink, ..look }, at: 0, xs: [] })
+            from = to
         }
         let first = i == 0
         let last = i + 1 == rows.len()
@@ -861,7 +906,7 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                     let source = unmask(std.text.from_utf8_lossy(span.slice(batch.text)), inner)
                     let lang = std.text.from_utf8_lossy(info.slice(batch.text))
                     if !(std.text.eq_ignore_ascii_case(lang.trim(), "mermaid") && f.chart(source, mut fonts)) {
-                        f.code(source, mut fonts)
+                        f.code(source, mut fonts, lang.trim())
                     }
                     f.gap = 14.0
                 }
