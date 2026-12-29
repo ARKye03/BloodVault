@@ -71,7 +71,7 @@ pub fn listed(text: str) -> Vec<str> {
 priv fn answer() -> str needs { Js } {
     let buf = std.bytes.Bytes.zeroed(Js.reply_len())
     let out: [u8] = buf.slice_mut(0u64, Js.reply_len())
-    let got = Js.reply(mut out)
+    let _ = Js.reply(mut out)
     std.text.from_utf8_lossy(buf.into_vec().view_of())
 }
 
