@@ -1990,8 +1990,8 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
             let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
             let folder = vault.path.folder(s.tabs[i].path)
             let text = s.tabs[i].buf.text
-            let page = if text.contains("```") || text.contains("~~~") {
-                vault.page.render(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) }, s.ix, s.date_key, s.skipped)
+            let page = if text.contains("![[") || text.contains("```") || text.contains("~~~") {
+                vault.page.render(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) }, s.ix, s.date_key, s.skipped, from)
             } else if text.contains("!") {
                 vault.page.build_with(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
             } else { vault.page.build(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }) }

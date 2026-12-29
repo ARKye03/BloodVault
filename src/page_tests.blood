@@ -211,3 +211,14 @@ test "pie and bar charts are drawn" {
     let bars = lay("```mermaid\nxychart-beta\n  x-axis [a, b, c]\n  bar [1, 2, 3]\n  line [3, 2, 1]\n```\n", 600.0)
     assert bars.drawings.len() == 1 && bars.drawings[0].rects.len() == 6
 }
+
+test "an embedded page can point back without expanding forever or editing the parent" {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        let ix = vault.index.build([vault.index.Note.new("A.md", "![[B]]"), vault.index.Note.new("B.md", "# Included\n\n- [ ] Child\n\n![[A]]")], [])
+        let p = vault.page.render("![[B]]", 600.0, mut fonts, { _ => true }, { _ => .None }, ix, "", 0, 0)
+        assert p.text.contains("Included") && p.text.contains("Child")
+        assert p.text.count("Included") == 1
+        for t in p.targets { assert !(t is .Task(_)) }
+    }
+}

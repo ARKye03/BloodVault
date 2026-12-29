@@ -935,7 +935,7 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
     render(text, width, mut fonts, known, shot, vault.index.build([], []), "", 0)
 }
 
-pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>, ix: vault.index.Index, today: str, skipped: u64) -> Page needs { Metrics } {
+pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>, ix: vault.index.Index, today: str, skipped: u64, origin: u32 = vault.index.NONE) -> Page needs { Metrics } {
     let f = Flow { right: width }
     let base = vault.scan.body_start(text)
     if base > 0 { f.props(text, mut fonts) }
@@ -1003,6 +1003,16 @@ pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, sho
                     let look = Look {}
                     if task_done(f.mark) { look.ink = .Muted }
                     let data = span.slice(batch.text)
+                    if origin != vault.index.NONE && f.mark == .None && data.len() >= 4 && data[0] == '!' {
+                        let raw = std.text.from_utf8_lossy(data).trim()
+                        if raw.len() > 1 && hidden(raw, 1, inner) is .Some((k, end)) && end == raw.len() && !inner[k].contains("#") {
+                            let name = vault.scan.link_target(inner[k])
+                            if ix.resolve(name, origin) is .Some(id) && id != origin {
+                                f.embed(ix, id, today, skipped, mut fonts)
+                                continue
+                            }
+                        }
+                    }
                     // The parser leaves a box with nothing after it as text. It is still a box,
                     // as templates leave them.
                     if empty_box(data) && f.mark is .Bullet(x) {
@@ -1206,4 +1216,53 @@ priv fn Flow.results(mut f: Flow, ix: vault.index.Index, q: vault.dql.Results, m
             f.left = x
         }
     }
+}
+
+/// Expand one level. Keep the host's source coordinates and rebase child links.
+priv fn Flow.embed(mut f: Flow, ix: vault.index.Index, id: u32, today: str, skipped: u64, mut fonts: Fonts) needs { Metrics } {
+    let note = ix.notes[id.to_u64()]
+    let text = note.text.replace("\r\n", "\n")
+    let left = f.left
+    f.bars.push(left + 2.0)
+    f.left += 18.0
+    let link = add_target(mut f.page.targets, .Result(note.path.clone()))
+    f.text([Piece { text: note.name.clone(), look: Look { ink: .Link, link, face: SEMIBOLD } }], BODY_H, BODY_PT, mut fonts)
+    let child = render(text, f.right - f.left, mut fonts, { name => ix.resolve(name, id) is .Some(_) }, { _ => .None }, ix, today, skipped)
+    let base = f.page.targets.len().to_u32()
+    let charts = f.page.drawings.len()
+    for drawing in move child.drawings { f.page.drawings.push(move drawing) }
+    let tasks = vault.tasks.of(text)
+    for target in move child.targets {
+        match move target {
+            .Task(at) => {
+                let mapped = Target.Result(note.path.clone())
+                for task in tasks {
+                    if task.at == at { mapped = .Tick { path: note.path.clone(), line: task.line, text: task.text.clone() }; break }
+                }
+                f.page.targets.push(move mapped)
+            }
+            .Note(name) => if ix.resolve(name, id) is .Some(other) { f.page.targets.push(.Result(ix.notes[other.to_u64()].path.clone())) }
+                else { f.page.targets.push(.Note(move name)) }
+            other => f.page.targets.push(move other)
+        }
+    }
+    let indent = f.left
+    let edge = f.right
+    for line in move child.lines {
+        f.left = indent + line.x
+        f.right = f.left + line.w
+        f.mark = match move line.mark {
+            .Bullet(x) => .Bullet(x + indent)
+            .Number { x, text: num } => .Number { x: x + indent, text: num }
+            .Task { x, done, link: at } => .Task { x: x + indent, done, link: at + base }
+            .None => .None
+        }
+        for i in 0..line.segs.len() { if line.segs[i].look.link != NO_LINK { line.segs[i].look.link += base } }
+        let kind: Kind = if line.kind is .Chart(at) { .Chart(charts + at) } else { line.kind }
+        f.push(kind, line.h, move line.segs, false)
+    }
+    f.left = left
+    f.right = edge
+    let _ = f.bars.pop() catch { NotFound {} => return }
+    f.gap = 14.0
 }
