@@ -644,3 +644,21 @@ test "find and replace rewrites the matches as one step" {
         assert s.tabs[s.active].buf.text == before
     }
 }
+
+test "a note opens where it was left, and keys are named for the computer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        // A pane this short leaves even a few lines room to scroll.
+        s.h = 100.0
+        s.keep_place("work/Plan.md", 40.0)
+        send(mut s, .Open { path: "work/Plan.md", fresh: false, line: .None })
+        assert s.tabs[s.active].read_y == 40.0
+        assert s.session().contains("@\t40\twork/Plan.md")
+        assert s.key_name("Ctrl+Shift+T") == "Ctrl+Shift+T"
+        s.mac = true
+        assert s.key_name("Ctrl+Shift+T") == "\u{2318}\u{21E7}T"
+    }
+}
