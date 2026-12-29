@@ -3,6 +3,10 @@
 namespace vault.app
 
 pub const EDIT_PT: f32 = 14.0
+/// Shapes of the mouse pointer.
+pub const ARROW: u8 = 0
+pub const IBEAM: u8 = 1
+pub const HAND: u8 = 2
 pub const ROW_H: f32 = 24.0
 pub const TASK_H: f32 = 30.0
 pub const PAD_X: f32 = 32.0
@@ -46,6 +50,7 @@ pub enum Op {
     Cut
     Paste
     Mark { mark: str }
+    Task
     Press { x: f32, y: f32, clicks: u32, extend: bool }
     Drag { x: f32, y: f32 }
     Release
@@ -122,6 +127,20 @@ pub enum Msg {
     Templates
     /// The commands of the plugins, and turning them on and off.
     Commands
+    /// A note opened from the palette goes to a tab of its own.
+    NewTab
+    /// Bring back the tab closed last.
+    Reopen
+    /// Check or uncheck the task on the caret's line.
+    ToggleTask
+    /// Find, with a line to replace with.
+    Replace
+    ReplaceText { text: str }
+    ReplaceOne
+    ReplaceAll
+    ToggleTheme
+    /// The mouse went over text, a link or something else.
+    Pointer { shape: u8 }
     GraphPress { x: f32, y: f32 }
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
@@ -159,6 +178,8 @@ pub enum Job {
     Copy { text: str }
     Paste
     Search
+    /// Write down whether the light theme is on.
+    Theme
     Quit
 }
 
@@ -188,6 +209,8 @@ priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
 
 pub struct Find {
     pub text: str = ""
+    /// What a match is replaced with, while the replace line is open.
+    pub swap: Option<str> = .None
     pub hits: Vec<(u64, u64)> = []
     pub at: u64 = 0
     priv key: Stamp = Stamp {}
@@ -291,8 +314,17 @@ pub struct State {
     pub setup: vault.daily.Setup = vault.daily.Setup {}
     /// The palette lists templates to insert instead of notes to open.
     pub inserting: bool = false
-    /// The palette lists plugin commands instead of notes.
+    /// The palette lists commands instead of notes.
     pub commanding: bool = false
+    /// What is picked in the palette opens in a new tab.
+    pub fresh: bool = false
+    /// Notes whose tabs were closed, the last one at the end.
+    pub closed: Vec<str> = []
+    pub light: bool = false
+    /// The shape the mouse pointer should have.
+    pub pointer: u8 = 0
+    /// Keys are named the way a Mac names them.
+    pub mac: bool = false
     pub actions: Vec<Action> = []
     pub plugins: Vec<vault.plugins.Plugin> = []
     /// Open while a `[[` link is being typed.
@@ -322,7 +354,7 @@ pub fn State.panes(s: State) -> Panes {
     let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None { INFO_W } else { 0.0 }
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
-    let find = if s.find is .Some(_) { FIND_H } else { 0.0 }
+    let find: f32 = match s.find { .Some(f) => if f.swap is .Some(_) { FIND_H * 2.0 } else { FIND_H }, .None => 0.0 }
     let h = std.num.max(s.h - TABS_H - BAR_H - STATUS_H - find, 60.0)
     match mode {
         .Read => Panes { side, info, body, edit: 0.0, read: body, h }
@@ -596,6 +628,7 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.root = root.clone()
     s.tabs.clear()
     s.active = 0
+    s.closed.clear()
     s.past.clear()
     s.past_at = 0
     s.opened = std.Set.new()
@@ -676,6 +709,8 @@ pub fn State.forget(mut s: State, path: str) {
 
 pub fn State.close_tab(mut s: State, at: u64) {
     if at >= s.tabs.len() { return }
+    if s.closed.len() >= 20 { let _ = s.closed.remove(0) catch { NotFound {} => return } }
+    s.closed.push(s.tabs[at].path.clone())
     let _ = s.tabs.remove(at) catch { NotFound {} => return }
     if s.active > at || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
 }
@@ -978,7 +1013,7 @@ priv fn State.edit(mut s: State, move op: Op) {
     let typing = match op { .Insert(_) | .Backspace(_) | .Delete(_) => true, _ => false }
     let release = match op { .Release => true, _ => false }
     let writes = match op {
-        .Insert(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Undo | .Redo | .Cut | .Paste | .Mark(_) => true
+        .Insert(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Undo | .Redo | .Cut | .Paste | .Mark(_) | .Task => true
         _ => false
     }
     if writes && s.tabs[i].read_only {
@@ -1028,6 +1063,7 @@ priv fn State.edit(mut s: State, move op: Op) {
         }
         .Paste => s.jobs.push(.Paste)
         .Mark(mark) => s.tabs[i].buf.toggle_mark(mark)
+        .Task => s.tabs[i].buf.toggle_task()
     }
     if s.tabs[i].buf.rev != rev {
         s.tabs[i].touch()
@@ -1136,7 +1172,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     // Anything that is not typing, looking or saving takes the list away.
     match m {
         .Edit(_) | .Idle | .Window { w: _, h: _ } | .Scroll { area: _, by: _ } | .ScrollTo { area: _, part: _ }
-        | .SuggestStep(_) | .SuggestPick(_) | .Refresh | .Save | .Escape => {}
+        | .SuggestStep(_) | .SuggestPick(_) | .Refresh | .Save | .Escape | .Pointer(_) => {}
         _ => s.suggest = .None
     }
     match move m {
@@ -1205,13 +1241,22 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.scroll(.Read, by * s.panes().h)
         }
         .Palette => if s.palette is .Some(_) { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
-            s.inserting = false
-            s.commanding = false
-            s.palette = .Some("")
-            s.sel = 0
-            s.jobs.push(.Search)
-            cmds.focus(query_id())
+            s.start_search(false, mut cmds)
         }
+        .NewTab => if s.dialog is .None && !s.root.is_empty() { s.start_search(true, mut cmds) }
+        .Reopen => while !s.closed.is_empty() {
+            let path = s.closed.pop() catch { NotFound {} => break }
+            if s.ix.find_path(path) is .Some(_) && s.tab_of(path) is .None { s.open(path, true, .None, true); break }
+        }
+        .ToggleTask => if !s.tabs.is_empty() && s.tabs[s.active].mode != .Read && s.palette is .None && s.dialog is .None {
+            s.edit(.Task)
+        }
+        .Replace => if !s.tabs.is_empty() && s.dialog is .None { s.start_replace(); cmds.focus(find_id()) }
+        .ReplaceText(text) => if s.find is .Some(_) { s.set_swap(move text) }
+        .ReplaceOne => s.replace_one()
+        .ReplaceAll => s.replace_all()
+        .ToggleTheme => { s.light = !s.light; s.jobs.push(.Theme) }
+        .Pointer(shape) => s.pointer = shape
         .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
             s.inserting = false
             s.commanding = true
@@ -1228,7 +1273,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let n = s.choices().to_i64()
             if n > 0 { s.sel = ((s.sel.to_i64() + by + n) % n).to_u64() }
         }
-        .Pick { at, fresh } => s.pick(at, fresh)
+        .Pick { at, fresh } => if !s.commanding { s.pick(at, fresh) } else if s.act(at) is .Some(next) {
+            s.focus_editor(mut cmds)
+            update(mut s, next, mut cmds)
+        }
         .SuggestStep(by) => {
             let open = std.mem.replace(mut s.suggest, .None)
             if move open is .Some(g) {
@@ -1243,7 +1291,12 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReadRelease => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picking = false }
         .ReadCopy => s.copy_picked()
         .ReadAll => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picked = (0, s.tabs[i].page.text.len()) }
-        .PickHere(fresh) => if s.commanding { s.act(s.sel) } else if s.results.hits.is_empty() {
+        .PickHere(fresh) => if s.commanding {
+            if s.act(s.sel) is .Some(next) {
+                s.focus_editor(mut cmds)
+                update(mut s, next, mut cmds)
+            }
+        } else if s.results.hits.is_empty() {
             if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
         } else { s.pick(s.sel, fresh) }
         .Escape => if s.leave_overlay() { s.focus_editor(mut cmds) }
@@ -1255,7 +1308,12 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             cmds.focus(find_id())
         }
-        .FindText(text) => { s.find = .Some(Find { text }); s.refind(); s.show_hit() }
+        .FindText(text) => {
+            let swap: Option<str> = match s.find { .Some(f) => f.swap.clone(), .None => .None }
+            s.find = .Some(Find { text, swap: move swap })
+            s.refind()
+            s.show_hit()
+        }
         .FindNext(back) => {
             let open = std.mem.replace(mut s.find, .None)
             if move open is .Some(f) {
@@ -1350,13 +1408,98 @@ priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
 /// How many rows the palette holds.
 pub fn State.choices(s: State) -> u64 { if s.commanding { s.actions.len() } else { s.results.hits.len() } }
 
-/// Lists what matches the query: commands of the plugins that are on, then the switches.
+/// Opens the list of notes. With `fresh`, what is picked gets a tab of its own.
+priv fn State.start_search(mut s: State, fresh: bool, mut cmds: ui.Cmds<Msg>) {
+    s.inserting = false
+    s.commanding = false
+    s.fresh = fresh
+    s.palette = .Some("")
+    s.sel = 0
+    s.jobs.push(.Search)
+    cmds.focus(query_id())
+}
+
+/// A key as this computer names it: `Ctrl+Shift+T` is `⌘⇧T` on a Mac.
+pub fn State.key_name(s: State, key: str) -> str {
+    if !s.mac { return key.clone() }
+    let out = ""
+    for part in key.split("+") {
+        out.push(if part == "Ctrl" { "\u{2318}" } else if part == "Shift" { "\u{21E7}" } else if part == "Alt" { "\u{2325}" } else { part })
+    }
+    out
+}
+
+/// The app's own commands: an id, the name shown and the key that does the same. Those about a
+/// note are only listed while one is open.
+priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = [
+        ("open", "Open or search a note", "Ctrl+O"),
+        ("new-tab", "Open a note in a new tab", "Ctrl+T"),
+        ("new", "New note", "Ctrl+N"),
+        ("today", "Open today's note", "Ctrl+D"),
+        ("tasks", "Show the tasks of the vault", "Ctrl+Shift+L"),
+        ("graph", "Show the graph", "Ctrl+G"),
+    ]
+    if !s.tabs.is_empty() {
+        out.push(("mode", "Switch between reading and editing", "Ctrl+E"))
+        out.push(("split", "Show the source next to the result", ""))
+        out.push(("task", "Check or uncheck the task", "Ctrl+L"))
+        out.push(("template", "Insert a template", "Ctrl+Shift+I"))
+        out.push(("find", "Find in this note", "Ctrl+F"))
+        out.push(("replace", "Find and replace", "Ctrl+H"))
+        out.push(("rename", "Rename or move this note", "F2"))
+        out.push(("delete", "Delete this note", ""))
+        out.push(("save", "Save now", "Ctrl+S"))
+        out.push(("close", "Close this tab", "Ctrl+W"))
+    }
+    if !s.closed.is_empty() { out.push(("reopen", "Reopen the closed tab", "Ctrl+Shift+T")) }
+    out.push(("theme", if s.light { "Use the dark theme" } else { "Use the light theme" }, ""))
+    out.push(("side", "Show or hide the sidebar", "Ctrl+\\"))
+    out.push(("info", "Show or hide the backlinks", ""))
+    out.push(("reload", "Read the folder again", "F5"))
+    out.push(("folder", "Open another folder", "Ctrl+Shift+O"))
+    out
+}
+
+priv fn command_msg(id: str) -> Msg {
+    match id {
+        "open" => .Palette
+        "new-tab" => .NewTab
+        "new" => .NewNote
+        "today" => .Today
+        "tasks" => .ToggleTasks
+        "graph" => .ToggleGraph
+        "mode" => .ToggleMode
+        "split" => .SetMode(.Split)
+        "task" => .ToggleTask
+        "template" => .Templates
+        "find" => .Find
+        "replace" => .Replace
+        "rename" => .Rename
+        "delete" => .Delete
+        "save" => .Save
+        "close" => .CloseActive
+        "reopen" => .Reopen
+        "theme" => .ToggleTheme
+        "side" => .ToggleSide
+        "info" => .ToggleInfo
+        "reload" => .Rescan
+        "folder" => .PickFolder
+        _ => .Idle
+    }
+}
+
+/// Lists what matches the query: commands of the plugins that are on, the app's own, and the
+/// switch of each plugin.
 priv fn State.offer(mut s: State) {
     let query = vault.scan.fold(s.palette ?? "")
     let out: Vec<Action> = []
     for p in s.plugins {
         if !p.on { continue }
         for c in p.commands { out.push(Action { title: "${p.name}: ${c.name}", hint: "", plugin: p.id.clone(), command: c.id.clone() }) }
+    }
+    for (id, title, key) in s.app_commands() {
+        out.push(Action { title: title.clone(), hint: s.key_name(key), plugin: "", command: id.clone() })
     }
     for p in s.plugins {
         let title = if p.on { "Turn off ${p.name}" } else { "Turn on ${p.name}" }
@@ -1377,19 +1520,98 @@ priv fn State.offer(mut s: State) {
     s.sel = 0
 }
 
-/// Carries out a row of the command list.
-priv fn State.act(mut s: State, at: u64) {
-    if at >= s.actions.len() { return }
+/// Carries out a row of the command list. A command of the app comes back as its message.
+priv fn State.act(mut s: State, at: u64) -> Option<Msg> {
+    if at >= s.actions.len() { return .None }
     let id = s.actions[at].plugin.clone()
     let command = s.actions[at].command.clone()
     s.palette = .None
-    if command.is_empty() { s.jobs.push(.Toggle(id)); return }
-    if s.tabs.is_empty() { s.say("Open a note first"); return }
-    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+    if id.is_empty() { return .Some(command_msg(command)) }
+    if command.is_empty() { s.jobs.push(.Toggle(id)); return .None }
+    if s.tabs.is_empty() { s.say("Open a note first"); return .None }
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return .None }
     s.graph = .None
     s.tasks = .None
     s.jobs.push(.Plugin { id, command })
     s.grab = true
+    .None
+}
+
+/// Puts `added` in place of `from..to` of the note in front, as one step of undo.
+priv fn State.rewrite(mut s: State, from: u64, to: u64, added: str) {
+    let i = s.active
+    s.tabs[i].buf.seal()
+    s.tabs[i].buf.replace(from, to, added)
+    s.tabs[i].buf.seal()
+    s.tabs[i].touch()
+    let cols = cols_for(s)
+    s.tabs[i].rewrap(cols)
+}
+
+/// Opens the find line with a line to replace with. Replacing is done on the source.
+priv fn State.start_replace(mut s: State) {
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+    s.graph = .None
+    s.tasks = .None
+    s.palette = .None
+    if s.tabs[s.active].mode == .Read { s.set_mode(.Write) }
+    let text: str = match s.find { .Some(f) => f.text.clone(), .None => if s.tabs[s.active].buf.has_selection() { s.tabs[s.active].buf.selected() } else { "" } }
+    s.find = .Some(Find { text: if text.contains("\n") { "" } else { text }, swap: .Some("") })
+    s.refind()
+}
+
+priv fn State.set_swap(mut s: State, move text: str) {
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        f.swap = .Some(text)
+        s.find = .Some(move f)
+    }
+}
+
+/// Replaces the match the find line is on and moves to the next one.
+priv fn State.replace_one(mut s: State) {
+    if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
+    s.refind()
+    let (a, z, with): (u64, u64, str) = match s.find {
+        .Some(f) => if f.at < f.hits.len() && f.swap is .Some(with) { (f.hits[f.at].0, f.hits[f.at].1, with.clone()) } else { return }
+        .None => return
+    }
+    let after = a + with.len()
+    s.rewrite(a, z, with)
+    s.refind()
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        // The text just written may hold what is searched, so the next one is after it.
+        f.at = 0
+        for k in 0..f.hits.len() { if f.hits[k].0 >= after { f.at = k; break } }
+        s.find = .Some(move f)
+    }
+    s.show_hit()
+}
+
+priv fn State.replace_all(mut s: State) {
+    if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
+    s.refind()
+    let i = s.active
+    let (first, last, out, count): (u64, u64, str, u64) = match s.find {
+        .Some(f) => if !f.hits.is_empty() && f.swap is .Some(with) {
+            let out = ""
+            let at = f.hits[0].0
+            let count: u64 = 0
+            for (a, z) in f.hits {
+                if a < at { continue }
+                out.push(s.tabs[i].buf.text[at..a])
+                out.push(with)
+                at = z
+                count += 1
+            }
+            (f.hits[0].0, at, out, count)
+        } else { return }
+        .None => return
+    }
+    s.rewrite(first, last, out)
+    s.refind()
+    s.say(if count == 1 { "1 match replaced" } else { "$count matches replaced" })
 }
 
 /// Puts what a plugin left into the open note, as one step that Ctrl+Z takes back.
@@ -1420,14 +1642,13 @@ pub fn State.take_plugin(mut s: State, ran: vault.plugins.Ran) {
 }
 
 priv fn State.pick(mut s: State, at: u64, fresh: bool) {
-    if s.commanding { s.act(at); return }
     if at >= s.results.hits.len() { return }
     let h = s.results.hits[at]
     if h.note.to_u64() >= s.ix.len() { return }
     let line: Option<u32> = if h.in_text { .Some(h.line) } else { .None }
     let path = s.ix.notes[h.note.to_u64()].path.clone()
     if s.inserting { s.palette = .None; s.jobs.push(.Insert(path)); return }
-    s.open(path, fresh, line, true)
+    s.open(path, fresh || s.fresh, line, true)
 }
 
 /// Opens the list of templates. Returns whether there was anything to list.
@@ -1443,6 +1664,7 @@ priv fn State.start_templates(mut s: State) -> bool {
     s.tasks = .None
     s.inserting = true
     s.commanding = false
+    s.fresh = false
     s.palette = .Some("")
     s.sel = 0
     s.jobs.push(.Search)

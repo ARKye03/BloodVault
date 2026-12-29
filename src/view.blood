@@ -124,8 +124,27 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let alt = ui.Mods { opt: true }
     let none = ui.Mods {}
     v.key(.Escape, none, .Escape)
-    v.key(.Char('o'), ctrl, .PickFolder)
-    if s.root.is_empty() { return }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Char('o'), both, .PickFolder)
+    if s.root.is_empty() {
+        v.key(.Char('o'), ctrl, .PickFolder)
+        return
+    }
+    v.key(.Char('o'), ctrl, .Palette)
+    v.key(.Char('t'), ctrl, .NewTab)
+    v.key(.Char('t'), both, .Reopen)
+    v.key(.Char('l'), ctrl, .ToggleTask)
+    v.key(.Char('h'), ctrl, .Replace)
+    v.key(.Char('1'), ctrl, .Tab(0))
+    v.key(.Char('2'), ctrl, .Tab(1))
+    v.key(.Char('3'), ctrl, .Tab(2))
+    v.key(.Char('4'), ctrl, .Tab(3))
+    v.key(.Char('5'), ctrl, .Tab(4))
+    v.key(.Char('6'), ctrl, .Tab(5))
+    v.key(.Char('7'), ctrl, .Tab(6))
+    v.key(.Char('8'), ctrl, .Tab(7))
+    // As in a browser, 9 is the last tab.
+    if !s.tabs.is_empty() { v.key(.Char('9'), ctrl, .Tab(s.tabs.len() - 1)) }
     v.key(.Char('k'), ctrl, .Palette)
     v.key(.Char('p'), ctrl, .Commands)
     v.key(.Char('n'), ctrl, .NewNote)
@@ -136,8 +155,8 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('r'), ctrl, .Rescan)
     v.key(.Char('\\'), ctrl, .ToggleSide)
     v.key(.Char('g'), ctrl, .ToggleGraph)
-    v.key(.Char('t'), ctrl, .ToggleTasks)
-    v.key(.Char('t'), ui.Mods { cmd: true, shift: true }, .Templates)
+    v.key(.Char('l'), both, .ToggleTasks)
+    v.key(.Char('i'), both, .Templates)
     v.key(.Char('d'), ctrl, .Today)
     v.key(.F(5), none, .Rescan)
     v.key(.F(2), none, .Rename)
@@ -197,7 +216,7 @@ priv fn side(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let style = v.style(ui.Style { border: .Some(rgb(LINE)), border_w: 1.0, ..press(7.0, .Some(rgb(PAGE))) })
             v.row("open", ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 9.0 }, style }) { mut v =>
                 put(mut v, "Search", 32.0, 16.0, 80.0, 13.0, 0, MUTED)
-                put(mut v, "Ctrl K", w - 72.0, 16.0, 50.0, 11.5, 0, MUTED)
+                put(mut v, if s.mac { "\u{2318} K" } else { "Ctrl K" }, w - 72.0, 16.0, 50.0, 11.5, 0, MUTED)
                 icon(mut v, "i", .Search, MUTED)
             }
             v.on_click(.Palette)
@@ -568,9 +587,9 @@ priv fn tabs(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
-        icon_button(mut v, "today", "Today's note (Ctrl+D)", .Calendar, false, .Today)
-        icon_button(mut v, "tasks", "Tasks (Ctrl+T)", .Tasks, s.tasks is .Some(_), .ToggleTasks)
-        icon_button(mut v, "graph", "Graph (Ctrl+G)", .Graph, s.graph is .Some(_), .ToggleGraph)
+        icon_button(mut v, "today", "Today's note (${s.key_name("Ctrl+D")})", .Calendar, false, .Today)
+        icon_button(mut v, "tasks", "Tasks (${s.key_name("Ctrl+Shift+L")})", .Tasks, s.tasks is .Some(_), .ToggleTasks)
+        icon_button(mut v, "graph", "Graph (${s.key_name("Ctrl+G")})", .Graph, s.graph is .Some(_), .ToggleGraph)
         if n > 0 { icon_button(mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
     }
 }
@@ -597,8 +616,8 @@ priv fn toolbar(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         }
         icon_button(mut v, "delete", "Delete note (moves it to .trash)", .Trash, false, .Delete)
         icon_button(mut v, "rename", "Rename or move (F2)", .Pencil, false, .Rename)
-        icon_button(mut v, "template", "Insert template (Ctrl+Shift+T)", .Template, false, .Templates)
-        icon_button(mut v, "search", "Find in note (Ctrl+F)", .Search, s.find is .Some(_), .Find)
+        icon_button(mut v, "template", "Insert template (${s.key_name("Ctrl+Shift+I")})", .Template, false, .Templates)
+        icon_button(mut v, "search", "Find in note (${s.key_name("Ctrl+F")})", .Search, s.find is .Some(_), .Find)
         v.spacer("gap", fixed(8.0), fixed(1.0))
         let group = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BACK)) })
         v.row("mode", ui.Box { w: fixed(168.0), h: fixed(30.0), align: .Center, pad: ui.Insets.all(3.0), style: group }) { mut v =>
@@ -630,6 +649,19 @@ priv fn find_bar(f: vault.app.Find, mut v: ui.View<vault.app.Msg>) {
         icon_button(mut v, "up", "Previous match", .Up, true, .FindNext(true))
         icon_button(mut v, "down", "Next match", .Down, true, .FindNext(false))
         icon_button(mut v, "close", "Close", .Close, true, .Escape)
+    }
+    if f.swap is .Some(with) { swap_bar(with, mut v) }
+}
+
+priv fn swap_bar(with: str, mut v: ui.View<vault.app.Msg>) {
+    v.row("swap", ui.Box { w: .Fill, h: fixed(vault.app.FIND_H), align: .Center, gap: 4.0, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+        let style = v.style(field_style())
+        v.field("with", "Replace with", with, ui.FieldSpec { w: fixed(280.0), h: fixed(30.0), style }, { move t => .ReplaceText(t) })
+        v.on_key(.Enter, ui.Mods {}, .ReplaceOne)
+        v.on_key(.Enter, ui.Mods { cmd: true }, .ReplaceAll)
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        choice(mut v, "one", "Replace", 72.0, 28.0, false, .ReplaceOne)
+        choice(mut v, "all", "Replace all", 92.0, 28.0, false, .ReplaceAll)
     }
 }
 
@@ -666,16 +698,19 @@ priv fn preview(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f3
         track(mut v, "bar", .Read, y, s.tabs[i].read_h(), h)
     }
     let picking = s.tabs[i].picking
-    v.on_input { move e => reading(move e, left, y, h, picking) }
+    let shape = s.pointer
+    v.on_input { move e => reading(move e, left, y, h, picking, shape) }
 }
 
 /// The mouse over the reading view: the wheel scrolls, a drag picks text.
-priv fn reading(move e: ui.InputEvent, left: f32, scrolled: f32, h: f32, picking: bool) -> ui.Reply<vault.app.Msg> {
+priv fn reading(move e: ui.InputEvent, left: f32, scrolled: f32, h: f32, picking: bool, shape: u8) -> ui.Reply<vault.app.Msg> {
     let x = e.x - left
     let y = e.y + scrolled - vault.app.PAD_TOP
     match e.kind {
         .Down { button: .Left, clicks } => .Send(.ReadPress { x, y, clicks, extend: e.mods.shift })
-        .Move => if picking { .Send(.ReadDrag { x, y, past: if e.y < 0.0 { e.y } else if e.y > h { e.y - h } else { 0.0 } }) } else { .Pass }
+        .Move => if picking { .Send(.ReadDrag { x, y, past: if e.y < 0.0 { e.y } else if e.y > h { e.y - h } else { 0.0 } }) }
+            else if shape != vault.app.IBEAM { .Send(.Pointer(vault.app.IBEAM)) } else { .Pass }
+        .Leave => .Send(.Pointer(vault.app.ARROW))
         .Up(_) | .Cancel => .Send(.ReadRelease)
         .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Read, by: dy })
         _ => .Pass
@@ -724,9 +759,9 @@ priv fn page_line(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, k
         for i in 0..l.segs.len() {
             let look = l.segs[i].look
             if look.link == vault.page.NO_LINK { continue }
-            hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link, area)
+            hot(mut v, i, x + l.segs[i].x - 2.0, l.segs[i].y - 1.0, l.segs[i].w + 4.0, look.size * 1.45, look.link, area, s.pointer)
         }
-        if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link, area) }
+        if l.mark is .Task { x: tx, done: _, link } { hot(mut v, 100000, left + tx - 1.0, 2.0, 21.0, 21.0, link, area, s.pointer) }
     }
 }
 
@@ -773,12 +808,14 @@ priv fn chart(mut v: ui.View<vault.app.Msg>, d: vault.flow.Drawing, x: f32, h: f
 }
 
 /// An invisible button over link `link` of the page.
-priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: f32, link: u32, area: vault.app.Area) {
+priv fn hot(mut v: ui.View<vault.app.Msg>, key: u64, x: f32, y: f32, w: f32, h: f32, link: u32, area: vault.app.Area, shape: u8) {
     v.col_ix(key, ui.Box { w: fixed(x + w), h: fixed(y + h), pad: ui.Insets { left: x, top: y } }) { mut v =>
         let style = v.style(press(4.0))
         v.rect("hit", box_of(w, h, style))
         v.on_click(.Link { at: link, fresh: false })
         v.on_input { move e => match e.kind {
+            // Kept from the text under it either way, so the pointer does not flicker.
+            .Move => if shape == vault.app.HAND { .Take } else { .Send(.Pointer(vault.app.HAND)) }
             .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area, by: dy })
             .Down { button: .Middle, clicks: _ } => .Send(.Link { at: link, fresh: true })
             .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Link { at: link, fresh: true }) } else { .Pass }
@@ -957,7 +994,8 @@ priv fn editor(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32
     }
     let dragging = s.drag
     let listed = s.suggest is .Some(_)
-    v.on_input { move e => typed(move e, dragging, listed) }
+    let shape = s.pointer
+    v.on_input { move e => typed(move e, dragging, listed, shape) }
     v.describe_click_label("Note text")
 }
 
@@ -1089,7 +1127,8 @@ priv fn writer(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32, h: f32
     }
     let dragging = s.drag
     let listed = s.suggest is .Some(_)
-    v.on_input { move e => typed(move e, dragging, listed) }
+    let shape = s.pointer
+    v.on_input { move e => typed(move e, dragging, listed, shape) }
     v.describe_click_label("Note text")
 }
 
@@ -1180,12 +1219,13 @@ priv fn source_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, tab: u64, 
 priv fn go(motion: vault.edit.Motion, extend: bool) -> ui.Reply<vault.app.Msg> { .Send(.Edit(.Go { motion, extend })) }
 
 /// What a key, a character or the mouse does in the editor. App shortcuts pass through.
-priv fn typed(move e: ui.InputEvent, dragging: bool, listed: bool) -> ui.Reply<vault.app.Msg> {
+priv fn typed(move e: ui.InputEvent, dragging: bool, listed: bool, shape: u8) -> ui.Reply<vault.app.Msg> {
     let shift = e.mods.shift
     let ctrl = e.mods.cmd
     match e.kind {
         .Down { button: .Left, clicks } => .Send(.Edit(.Press { x: e.x, y: e.y, clicks, extend: shift }))
-        .Move => if dragging { .Send(.Edit(.Drag { x: e.x, y: e.y })) } else { .Pass }
+        .Move => if dragging { .Send(.Edit(.Drag { x: e.x, y: e.y })) } else if shape != vault.app.IBEAM { .Send(.Pointer(vault.app.IBEAM)) } else { .Pass }
+        .Leave => .Send(.Pointer(vault.app.ARROW))
         .Up(_) | .Cancel => .Send(.Edit(.Release))
         .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll { area: .Edit, by: dy })
         .Text(text) => if ctrl || text.is_empty() { .Pass } else { .Send(.Edit(.Insert(text.clone()))) }
@@ -1220,8 +1260,8 @@ priv fn typed(move e: ui.InputEvent, dragging: bool, listed: bool) -> ui.Reply<v
                     else if ch == 'v' { .Send(.Edit(.Paste)) }
                     else if ch == 'z' { .Send(.Edit(if shift { .Redo } else { .Undo })) }
                     else if ch == 'y' { .Send(.Edit(.Redo)) }
-                    else if ch == 'b' { .Send(.Edit(.Mark("**"))) }
-                    else if ch == 'i' { .Send(.Edit(.Mark("*"))) }
+                    else if ch == 'b' && !shift { .Send(.Edit(.Mark("**"))) }
+                    else if ch == 'i' && !shift { .Send(.Edit(.Mark("*"))) }
                     else { .Pass }
                 _ => .Pass
             }
@@ -1398,13 +1438,14 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let foot = v.style(ui.Style { overlay: true, bg: .Some(rgb(0x191b1f)) })
             v.row("foot", ui.Box { w: .Fill, h: fixed(32.0), style: foot }) { mut v =>
                 let took = if s.search_ms is .Some(t) && !query.trim().is_empty() { " in ${ms(t)}" } else { "" }
-                let label = if s.commanding && s.plugins.len() == 1 { "1 plugin in this vault" }
-                    else if s.commanding { "${grouped(s.plugins.len())} plugins in this vault" }
+                let label = if s.commanding && s.plugins.len() == 1 { "1 plugin here, type \"turn\" to switch it" }
+                    else if s.commanding && !s.plugins.is_empty() { "${grouped(s.plugins.len())} plugins here, type \"turn\" to switch them" }
+                    else if s.commanding { "${grouped(s.actions.len())} commands" }
                     else if s.inserting { "${grouped(s.results.total)} templates" }
                     else if query.trim().is_empty() { "${grouped(s.ix.len())} notes" }
                     else { "${grouped(s.results.total)} matches$took" }
                 put(mut v, label, 18.0, 16.0, 300.0, 12.0, 0, SOFT)
-                let help = if s.commanding { "Enter runs it over the open note" } else if s.inserting { "Enter inserts it at the cursor" } else { "Enter opens, Ctrl+Enter in a new tab" }
+                let help: str = if s.commanding { "Enter runs it" } else if s.inserting { "Enter inserts it at the cursor" } else { s.key_name("Enter opens, Ctrl+Enter in a new tab") }
                 let hw = v.measure_text(help, ui.Font.sized(12.0, 0))
                 put(mut v, help, w - 18.0 - hw, 16.0, hw, 12.0, 0, MUTED)
             }
@@ -1479,7 +1520,7 @@ priv fn action_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w:
 priv fn no_actions(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32) {
     let bare = v.style(over(ui.Style {}))
     v.row("nothing", ui.Box { w: .Fill, h: fixed(40.0), style: bare }) { mut v =>
-        let text = if s.plugins.is_empty() { "This vault has no plugins in .obsidian/plugins." } else { "Nothing matches." }
+        let text = "No command matches."
         put(mut v, text, 14.0, 20.0, w - 32.0, 13.0, 0, SOFT)
     }
 }

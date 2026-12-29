@@ -67,6 +67,30 @@ priv fn kept(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     std.text.from_utf8_lossy(data.view_of())
 }
 
+priv fn theme_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "theme.txt")
+}
+
+/// Whether the light theme was picked the last time.
+pub fn light_kept() -> bool needs { std.sys.Fs, std.sys.Env } {
+    let file = theme_file()
+    if file.is_empty() { return false }
+    let data = std.sys.Fs.read_regular_bounded(file, 64) catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(data.view_of()).trim() == "light"
+}
+
+priv fn keep_theme(light: bool) needs { std.sys.Fs, std.sys.Env } {
+    let file = theme_file()
+    if file.is_empty() { return }
+    let name: str = if light { "light\n" } else { "dark\n" }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(name))?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
 /// The plugins the user turned on in this vault, kept outside it, so a vault copied from
 /// someone else never arrives with its code already allowed.
 priv fn enabled_file(root: str) -> str needs { std.sys.Env } {
@@ -204,6 +228,7 @@ pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sy
 priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     match job {
         .Toggle(id) => toggle_plugin(mut s, id)
+        .Theme => keep_theme(s.light)
         .Plugin { id, command } => run_plugin(mut s, id, command)
         .PickFolder => {
             if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }
