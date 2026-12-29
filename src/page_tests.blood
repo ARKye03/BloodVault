@@ -192,3 +192,22 @@ test "code is coloured by its language without losing a byte" {
     let plain = lay("```\nlet n = 42\n```\n", 600.0)
     assert plain.lines[0].segs.len() == 1 && plain.lines[0].segs[0].look.ink == .Code
 }
+
+test "formulas read as maths and prices stay prices" {
+    let p = lay("Area $$\\pi r^2$$ and $$x$$, but $$5 and $$10. `$$a$$`\n", 900.0)
+    assert p.text.trim() == "Area πr² and x, but $$5 and $$10. $$a$$"
+}
+
+test "a formula on its own is drawn, and one that cannot be stays as written" {
+    let p = lay("$$$$\n\\frac{a+b}{2} = \\sqrt{x_1}\n$$$$\n", 600.0)
+    assert p.drawings.len() == 1 && p.drawings[0].strokes.len() == 5
+    let code = lay("$$$$\n\\begin{pmatrix} 1 \\end{pmatrix}\n$$$$\n", 600.0)
+    assert code.drawings.is_empty() && !code.lines.is_empty()
+}
+
+test "pie and bar charts are drawn" {
+    let pie = lay("```mermaid\npie title Pets\n  \"Dogs\" : 3\n  \"Cats\" : 1\n```\n", 600.0)
+    assert pie.drawings.len() == 1 && pie.drawings[0].tris.len() > 100 && pie.drawings[0].rects.len() == 2
+    let bars = lay("```mermaid\nxychart-beta\n  x-axis [a, b, c]\n  bar [1, 2, 3]\n  line [3, 2, 1]\n```\n", 600.0)
+    assert bars.drawings.len() == 1 && bars.drawings[0].rects.len() == 6
+}
