@@ -80,6 +80,12 @@ Open the month with the calendar icon or `Ctrl+Shift+D`. Dots mark existing dail
 
 `Ctrl+D` opens the note of today and makes it if it is not there. `Ctrl+Shift+I` inserts a template where the cursor is. Both use what the vault already has in `.obsidian` for daily notes and templates (folder, date format, template). Without that, the daily note goes in the root as `YYYY-MM-DD.md`, templates come from a folder called `Templates`, and `Templates/Daily.md` starts each day. `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` are filled in.
 
+## Kanban
+
+A note with `kanban-plugin` in its frontmatter opens as a board in Read mode. Headings are columns. Drag a task to another position or click the box to change its status. Use Shift and the wheel to reach more columns. Edit or Split shows the Markdown, including long descriptions, the archive and the plugin settings.
+
+![Moving fieldwork between columns](docs/kanban.png)
+
 ## Formulas, charts and diagrams
 
 All of it is drawn by the app itself, with no web view.
