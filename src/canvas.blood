@@ -291,7 +291,7 @@ pub fn View.pick(v: View, b: Board, x: f32, y: f32, w: f32, h: f32) -> u32 {
 /// Zooms by one wheel turn, keeping the world point under the pointer where it is.
 pub fn View.wheel(mut v: View, x: f32, y: f32, w: f32, h: f32, by: f32) {
     let (wx, wy) = v.world(x, y, w, h)
-    let turn = std.num.max(std.num.min(by / 72.0, 3.0), -3.0)
+    let turn = std.num.max(std.num.min(by / 72.0, 3.0), -3.0) * 1.69
     v.zoom = std.num.max(std.num.min(v.zoom * std.f32.pow(0.85, turn), MAX_ZOOM), MIN_ZOOM)
     v.cx = wx - (x - w / 2.0) / v.zoom
     v.cy = wy - (y - h / 2.0) / v.zoom
@@ -555,6 +555,6 @@ pub fn Board.delete_selected(mut b: Board, v: View) -> bool {
 /// Wheel motion scrolls the world, preserving the current scale.
 pub fn View.scroll(mut v: View, dx: f32, dy: f32) {
     v.cx = v.cx + dx / v.zoom
-    v.cy = v.cy + dy / v.zoom
+    v.cy = v.cy + dy * 2.6 / v.zoom
     v.fit = false
 }

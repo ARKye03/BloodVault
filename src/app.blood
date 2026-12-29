@@ -535,6 +535,50 @@ pub fn Tab.remember_canvas(mut t: Tab, move text: str) {
     t.canvas_redo.clear()
 }
 
+/// The zoom at which the image under the pointer (or the only selected image) is 1:1
+/// with its native pixel dimensions.
+pub fn canvas_native_zoom(s: State, tab: u64, b: vault.canvas.Board, v: vault.canvas.View, x: f32, y: f32, w: f32, h: f32) -> Option<f32> {
+    let picked = if x >= 0.0 && y >= 0.0 && x < w && y < h { v.pick(b, x, y, w, h) } else { vault.canvas.NONE }
+    let at = vault.canvas.NONE
+    if picked != vault.canvas.NONE && b.nodes[picked.to_u64()].kind != .Group {
+        at = picked
+    } else if v.selected_count() == 1 {
+        for j in 0..b.nodes.len() {
+            if v.is_selected(j.to_u32()) { at = j.to_u32(); break }
+        }
+    }
+    if at == vault.canvas.NONE { return .None }
+    let n = b.nodes[at.to_u64()]
+    if n.kind != .File || !vault.path.is_picture(n.file) || n.width <= 0.0 { return .None }
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let path = vault.path.find_picture(s.files, folder, n.file)?
+    for p in s.pictures {
+        if p.path == path && p.w > 0.0 {
+            let zx = p.w / n.width
+            let z = if p.h > 0.0 && n.height > 0.0 { (zx + p.h / n.height) / 2.0 } else { zx }
+            if z > 0.0 { return .Some(std.num.max(std.num.min(z, vault.canvas.MAX_ZOOM), vault.canvas.MIN_ZOOM)) }
+        }
+    }
+    .None
+}
+
+/// The status-bar zoom label of the canvas in front, with `(1:1)` at native resolution.
+pub fn State.canvas_zoom_label(s: State) -> str {
+    if s.tabs.is_empty() || s.tabs[s.active].canvas is .None { return "" }
+    let i = s.active
+    let v = s.tabs[i].canvas_view
+    let pct = (v.zoom * 100.0).round().to_i64()
+    let text = "${pct}%"
+    let (w, h) = s.graph_size()
+    let b = s.tabs[i].canvas ?? vault.canvas.Board {}
+    let px = if v.pointer_inside { v.pointer_x } else { -1.0 }
+    let py = if v.pointer_inside { v.pointer_y } else { -1.0 }
+    if canvas_native_zoom(s, i, b, v, px, py, w, h) is .Some(target) {
+        if std.f32.abs(v.zoom - target) <= target * 0.001 { return "$text (1:1)" }
+    }
+    text
+}
+
 /// One pointer event over a canvas.
 priv fn State.touch_canvas(mut s: State, move m: Msg) {
     if s.tabs.is_empty() { return }
@@ -585,7 +629,23 @@ priv fn State.touch_canvas(mut s: State, move m: Msg) {
                 v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
                 v.pointer_x = x
                 v.pointer_y = y
-                if zoom { v.wheel(x, y, w, h, dy) } else { v.scroll(dx, dy) }
+                if zoom {
+                    let native = canvas_native_zoom(s, i, b, v, x, y, w, h)
+                    let (wx, wy) = v.world(x, y, w, h)
+                    let old = v.zoom
+                    v.wheel(x, y, w, h, dy)
+                    if native is .Some(target) {
+                        let now = v.zoom
+                        let crossed = (old < target && now > target) || (old > target && now < target)
+                        let near = std.f32.abs(now - target) <= target * 0.05
+                        if old != target && (crossed || near) {
+                            v.zoom = target
+                            v.cx = wx - (x - w / 2.0) / target
+                            v.cy = wy - (y - h / 2.0) / target
+                            v.fit = false
+                        }
+                    }
+                } else { v.scroll(dx, dy) }
             }
             _ => {}
         }

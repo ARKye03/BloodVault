@@ -980,3 +980,28 @@ test "canvas undo restores moves, deletes and pastes and writes immediately" {
         assert (vault.canvas.parse(get(root, "Board.canvas")?) ?? vault.canvas.Board {}).nodes.len() == 3
     }
 }
+
+test "canvas wheel zoom snaps to an image's native 1:1 ratio" {
+    let s = vault.app.State.new()
+    s.files.push("img.png")
+    s.pictures.push(vault.app.Picture { path: "img.png", slot: 1, w: 200.0, h: 100.0 })
+    let board = vault.canvas.Board {}
+    board.nodes.push(vault.canvas.Node {
+        id: "a", kind: .File, x: 0.0, y: 0.0, width: 100.0, height: 50.0, file: "img.png"
+    })
+    s.show_canvas("Board.canvas", move board, false, false)
+    s.tabs[0].canvas_view.fit = false
+    s.tabs[0].canvas_view.cx = 50.0
+    s.tabs[0].canvas_view.cy = 25.0
+    s.tabs[0].canvas_view.zoom = 1.9
+    let (w, h) = s.graph_size()
+    let cmds = ui.Cmds<vault.app.Msg>.new()
+    vault.app.update(mut s, .CanvasWheel { x: w / 2.0, y: h / 2.0, dx: 0.0, dy: -72.0, zoom: true }, mut cmds)
+    assert std.f32.abs(s.tabs[0].canvas_view.zoom - 2.0) < 0.001
+    assert s.canvas_zoom_label() == "200% (1:1)"
+    // Starting exactly there lets the next wheel turn leave the snap.
+    let cmds2 = ui.Cmds<vault.app.Msg>.new()
+    vault.app.update(mut s, .CanvasWheel { x: w / 2.0, y: h / 2.0, dx: 0.0, dy: -72.0, zoom: true }, mut cmds2)
+    assert s.tabs[0].canvas_view.zoom > 2.01
+    assert !s.canvas_zoom_label().contains("1:1")
+}
