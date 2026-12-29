@@ -426,3 +426,52 @@ pub fn Buffer.toggle_mark(mut b: Buffer, mark: str) {
     b.place(a + k, false)
     b.place(z + k, true)
 }
+
+/// Where the box of a task goes on a line: after its indent and, if it has one, its list mark.
+/// Returns that point, and whether the line already starts a list.
+priv fn box_at(line: str) -> (u64, bool) {
+    let n = line.len()
+    let i: u64 = 0
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '>') { i += 1 }
+    if i + 1 < n && (line.byte(i) == '-' || line.byte(i) == '*' || line.byte(i) == '+') && line.byte(i + 1) == ' ' { return (i + 2, true) }
+    let d = i
+    while d < n && line.byte(d) >= '0' && line.byte(d) <= '9' { d += 1 }
+    if d > i && d + 1 < n && (line.byte(d) == '.' || line.byte(d) == ')') && line.byte(d + 1) == ' ' { return (d + 2, true) }
+    (i, false)
+}
+
+/// One line with its box flipped, or given one. Also returns where the change begins.
+priv fn flipped(line: str) -> (str, u64) {
+    let (at, listed) = box_at(line)
+    if listed && at + 3 <= line.len() && line.byte(at) == '[' && line.byte(at + 2) == ']' {
+        let mark: str = if line.byte(at + 1) == ' ' { "x" } else { " " }
+        return ("${line[0..at + 1]}$mark${line[at + 2..line.len()]}", at)
+    }
+    let added: str = if listed { "[ ] " } else { "- [ ] " }
+    ("${line[0..at]}$added${line[at..line.len()]}", at)
+}
+
+/// Checks or unchecks the task of each line the selection touches, making one where there is none.
+pub fn Buffer.toggle_task(mut b: Buffer) {
+    let (a, z) = b.selection()
+    let (first, _) = line_bounds(b.text, a)
+    // A selection that ends at the start of a line does not take that line.
+    let (_, last) = line_bounds(b.text, if z > a && b.text.byte(z - 1) == '\n' { z - 1 } else { z })
+    let block: str = b.text[first..last].clone()
+    let single = !block.contains("\n")
+    let out = ""
+    let caret = b.caret
+    let n: u64 = 0
+    for line in block.split("\n") {
+        let (next, from) = flipped(line)
+        if single && caret >= first + from { caret = caret + next.len() - line.len() }
+        if n > 0 { out.push("\n") }
+        out.push(next)
+        n += 1
+    }
+    let end = first + out.len()
+    b.seal()
+    b.replace(first, last, out)
+    b.seal()
+    if single { b.place(std.num.min(caret, end), false) } else { b.place(first, false); b.place(end, true) }
+}

@@ -149,3 +149,18 @@ test "random edits undo to the original text" {
     while b.undo_step() {}
     assert b.text == start
 }
+
+test "a task box is made, checked and unchecked where the caret is" {
+    let b = at("buy milk", 3)
+    b.toggle_task()
+    assert shown(b) == "- [ ] buy| milk"
+    b.toggle_task()
+    assert shown(b) == "- [x] buy| milk"
+    b.toggle_task()
+    assert shown(b) == "- [ ] buy| milk"
+    let two = at("- one\n  2. two\n", 0)
+    two.place(12, true)
+    two.toggle_task()
+    assert two.text == "- [ ] one\n  2. [ ] two\n"
+    assert two.undo_step() && two.text == "- one\n  2. two\n"
+}
