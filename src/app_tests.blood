@@ -581,7 +581,8 @@ test "a plugin stays off until turned on, then its command edits the open note" 
         assert s.plugins.len() == 1 && !s.plugins[0].on && s.plugins[0].commands.is_empty()
         let before = s.tabs[s.active].buf.text.clone()
         send(mut s, .Commands)
-        assert s.actions.len() == 1 && s.actions[0].title == "Turn on Shout"
+        assert s.actions[0].title == "Open or search a note" && s.actions[s.actions.len() - 1].title == "Turn on Shout"
+        send(mut s, .Query("turn on"))
         send(mut s, .PickHere(false))
         assert s.plugins[0].on && s.plugins[0].commands.len() == 1
         send(mut s, .Commands)
@@ -598,5 +599,48 @@ test "a plugin stays off until turned on, then its command edits the open note" 
         send(mut s, .Query("off"))
         send(mut s, .PickHere(false))
         assert !s.plugins[0].on
+    }
+}
+
+test "the command list runs the app, and a closed tab comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        send(mut s, .Commands)
+        send(mut s, .Query("close this"))
+        send(mut s, .PickHere(false))
+        assert s.palette is .None && s.tabs.is_empty()
+        send(mut s, .Reopen)
+        assert s.tabs.len() == 1 && on(s) == "work/Notes.md"
+        // Picked from the list of a new tab, a note does not take the place of the one in front.
+        send(mut s, .NewTab)
+        send(mut s, .Query("Home"))
+        send(mut s, .PickHere(false))
+        assert s.tabs.len() == 2 && on(s) == "Home.md"
+        send(mut s, .ToggleTheme)
+        assert s.light
+    }
+}
+
+test "find and replace rewrites the matches as one step" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        send(mut s, .Open { path: "work/Notes.md", fresh: false, line: .None })
+        let before = s.tabs[s.active].buf.text.clone()
+        send(mut s, .Replace)
+        assert s.tabs[s.active].mode == .Write
+        send(mut s, .FindText("ferns"))
+        send(mut s, .ReplaceText("moss ferns"))
+        send(mut s, .ReplaceOne)
+        assert s.tabs[s.active].buf.text.starts_with("Some text about moss ferns.")
+        send(mut s, .ReplaceAll)
+        assert s.tabs[s.active].buf.text.contains("More moss ferns, and moss ferns again.")
+        send(mut s, .Edit(.Undo))
+        send(mut s, .Edit(.Undo))
+        assert s.tabs[s.active].buf.text == before
     }
 }

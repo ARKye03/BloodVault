@@ -391,7 +391,7 @@ test "the task list opens from the window and its boxes can be clicked" {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let d = open(tmp.path())?
-        press(mut d, .Char('t'), CTRL)
+        press(mut d, .Char('l'), ui.Mods { cmd: true, shift: true })
         assert d.s.tasks is .Some(b) && b.rows.len() == 2
         let (w, _h) = d.s.graph_size()
         let col = std.num.min(w - 48.0, 760.0)
@@ -413,7 +413,7 @@ test "the keys for today's note and for templates work from the window" {
         press(mut d, .Char('d'), CTRL)
         let day = "${std.time.local(std.sys.Clock.wall())?.date}"
         assert d.s.active_path() == "$day.md" && d.s.tabs[d.s.active].mode == .Write
-        press(mut d, .Char('t'), ui.Mods { cmd: true, shift: true })
+        press(mut d, .Char('i'), ui.Mods { cmd: true, shift: true })
         assert d.s.inserting && d.s.palette is .Some(_) && d.s.tasks is .None
         press(mut d, .Enter)
         assert d.s.palette is .None && d.s.tabs[d.s.active].buf.text == "- [ ] pack\n"
