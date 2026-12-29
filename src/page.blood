@@ -102,6 +102,8 @@ pub struct Line {
 pub enum Target {
     Note { name: str }
     Section { name: str, part: str }
+    /// Already resolved relative to an embedded note.
+    Resolved { path: str, part: str }
     Web { url: str }
     Tag { name: str }
     /// The `[` of a task box, as a byte offset in the note.
@@ -115,6 +117,8 @@ pub struct Page {
     pub text: str = ""
     /// Pictures the note asks for, by the name it uses.
     pub wanted: Vec<str> = []
+    /// Vault paths resolved in the embedded note, independent of the host.
+    pub preview_pictures: Vec<str> = []
     /// Flowcharts of the note, drawn to fit the column.
     pub drawings: Vec<vault.flow.Drawing> = []
     pub h: f32 = 0.0
@@ -1124,6 +1128,7 @@ priv fn Flow.include(mut f: Flow, move child: Page) {
     for t in move child.targets { f.page.targets.push(move t) }
     for d in move child.drawings { f.page.drawings.push(move d) }
     for name in move child.wanted { f.page.wanted.push(move name) }
+    for path in move child.preview_pictures { f.page.preview_pictures.push(move path) }
     f.page.text.push(child.text)
     for line in move child.lines {
         line.src = f.src

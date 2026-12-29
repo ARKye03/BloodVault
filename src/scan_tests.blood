@@ -97,3 +97,31 @@ test "a task and a code sample before a Markdown link never hide the real target
     assert f.destinations.len() == 2
     assert text[f.destinations[1].start..f.destinations[1].end] == "work/Two.md"
 }
+
+test "rewrite positions respect the marker, length and closing line of a fence" {
+    for mark in ["`", "~"] {
+        let four = mark.repeat(4)
+        let three = mark.repeat(3)
+        let text = "$four md\n$three\n[[work/One]]\n$four trailing\n[Two](work/Two.md)\n$four$mark \t\r\n[[work/Real]]"
+        assert targets(text) == "work/Real@6"
+        let f = facts(text, true)
+        assert f.destinations.len() == 1 && f.destinations[0].target == "work/Real"
+    }
+}
+
+test "inline code in link labels can contain brackets and destinations" {
+    let text = "[API `call`](work/Plan.md) [``](fake.md) ``](work/Real.md#part)"
+    assert targets(text) == "work/Plan@0 work/Real@0"
+    let f = facts(text, true)
+    assert f.destinations.len() == 2 && f.destinations[1].target == "work/Real"
+}
+
+test "an encoded image extension retains the original replacement span" {
+    let text = "![](work/pic%2Epng) ![](https://example.org/pic.png)"
+    let f = facts(text, true)
+    assert f.destinations.len() == 1
+    let d = f.destinations[0]
+    assert d.picture && d.target == "work/pic.png" && text[d.start..d.end] == "work/pic%2Epng"
+    assert facts("![](work/pic%252Epng)", true).destinations.is_empty()
+    assert targets("![[map.png]] [[map.png]] [note](map.png.md)") == "map.png@0 map.png@0"
+}

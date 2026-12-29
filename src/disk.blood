@@ -235,13 +235,17 @@ pub fn rename(root: str, from: str, to: str) -> Option<str> needs { std.sys.Fs }
 
 /// Check each existing component itself. A link to another folder *inside*
 /// the vault must not be used to move files into an ignored directory.
-priv fn directory(root: str, rel: str, create: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn directory(root: str, rel: str, create: bool, exclude: Option<std.sys.FileId> = .None) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = root.clone()
     for part in rel.split("/") {
         full.push("/$part")
         if !std.sys.Fs.exists(full)? && create { std.sys.Fs.create_dir_mode(full, 0o755)? }
         let info = std.sys.Fs.stat(full)?
-        if info.kind != .Dir { fail std.sys.IoError { kind: .Invalid, path: full.clone() } }
+        // Stop before creating anything below the source, including through a
+        // different spelling on a case-insensitive or normalizing filesystem.
+        if info.kind != .Dir || (exclude.is_some() && info.file_id() == exclude) {
+            fail std.sys.IoError { kind: .Invalid, path: full.clone() }
+        }
     }
     full
 }
@@ -261,12 +265,12 @@ pub fn move_folder(root: str, from: str, to: Option<str>) -> Option<str> needs {
     if vault.path.clean_folder(from) != .Some(from.clone()) { return .Some("Invalid source folder") }
     try {
         let src = directory(root, from, false)?
+        let source_id = std.sys.Fs.stat(src)?.file_id()
         let dest = ""
         if to is .Some(rel) {
             if vault.path.clean_folder(rel) != .Some(rel.clone()) { return .Some("Invalid folder name") }
-            if vault.scan.fold(rel).starts_with("${vault.scan.fold(from)}/") { return .Some("A folder cannot contain itself") }
+            if rel.starts_with("$from/") { return .Some("A folder cannot contain itself") }
             dest = rel.clone()
-            if std.sys.Fs.exists(locate(root, dest)?)? { return .Some("That name is already in use") }
         } else {
             let name = vault.path.file_name(from)
             dest = "$TRASH/$name"
@@ -278,9 +282,16 @@ pub fn move_folder(root: str, from: str, to: Option<str>) -> Option<str> needs {
             }
         }
         let parent = vault.path.folder(dest)
-        if !parent.is_empty() { let _ = directory(root, parent, true)? }
+        if !parent.is_empty() { let _ = directory(root, parent, true, source_id)? }
         let full = locate(root, dest)?
-        if std.sys.Fs.exists(full)? { return .Some("That name is already in use") }
+        if std.sys.Fs.exists(full)? {
+            // A case-only rename may already name the source. Never replace a
+            // different entry, even when its spelling differs only by case.
+            let same = source_id.is_some() && std.sys.Fs.stat(full)?.file_id() == source_id
+            if !same || from == dest || std.text.lower(from) != std.text.lower(dest) {
+                return .Some("That name is already in use")
+            }
+        }
         std.sys.Fs.rename(src, full)?
         .None
     } catch { std.sys.IoError { kind, path } => .Some(why(std.sys.IoError { kind, path })) }

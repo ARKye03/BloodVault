@@ -116,3 +116,45 @@ test "folder operations refuse symlink components and never replace a file" {
         assert std.sys.Fs.read_text("$root/Keep/N.md")? == "safe"
     }
 }
+
+test "folder containment follows real directories, preserving accents and case distinctions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "café/Note.md", "hello")?
+        assert move_folder(root, "café", .Some("café/sub/deep")).is_some()
+        assert !std.sys.Fs.exists("$root/café/sub")?
+        assert move_folder(root, "café", .Some("cafe/sub")).is_none()
+        assert std.sys.Fs.exists("$root/cafe/sub/Note.md")?
+        put(root, "work/Plan.md", "hello")?
+        if std.sys.Fs.exists("$root/Work")? {
+            assert move_folder(root, "work", .Some("Work/sub/deep")).is_some()
+            assert !std.sys.Fs.exists("$root/work/sub")?
+        } else {
+            assert move_folder(root, "work", .Some("Work/sub")).is_none()
+            assert std.sys.Fs.exists("$root/Work/sub/Plan.md")?
+        }
+    }
+}
+
+test "case-only folder renames keep the contents and refuse a different directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "work/Plan.md", "hello")?
+        assert move_folder(root, "work", .Some("Work")).is_none()
+        assert std.sys.Fs.exists("$root/Work/Plan.md")?
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(root)? { names.push(entry.name.clone()) }
+        assert names.contains("Work") && !names.contains("work")
+        if !std.sys.Fs.exists("$root/work")? {
+            std.sys.Fs.make_dir_all("$root/work")?
+            assert move_folder(root, "Work", .Some("work")).is_some()
+        }
+        std.sys.Fs.make_dir_all("$root/Other")?
+        assert move_folder(root, "Work", .Some("Other")).is_some()
+        assert std.sys.Fs.exists("$root/Work/Plan.md")?
+    }
+}

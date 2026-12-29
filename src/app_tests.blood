@@ -728,7 +728,7 @@ test "embeds show linked Markdown once and keep child tasks off the host buffer"
         let p = s.tabs[0].page
         assert p.text.contains("bold") && p.text.contains("paragraph") && !p.text.contains("hidden")
         assert !p.text.contains("^abc\n\nother") && p.text.count("After") == 1
-        assert p.targets.contains(.Note("work/Notes"))
+        assert p.targets.contains(.Resolved { path: "work/Notes.md", part: "" })
         for t in p.targets { assert !(t is .Task(_)) }
         for l in p.lines {
             assert l.src < host.len()
@@ -838,5 +838,115 @@ test "a save conflict blocks moving or trashing a dirty folder" {
         send(mut s, .Name("moved"))
         send(mut s, .NameOk)
         assert s.tabs[0].dirty && get(root, "work/Plan.md")? == "theirs"
+    }
+}
+
+test "embedded notes keep root pictures, links, sections and tasks distinct from host siblings" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "work/Host.md", "![[sub/Child]]")?
+        put(root, "sub/Child.md", "![[map.png]]\n\n[[Topic]] [[Topic#Details]]\n\n- [ ] todo")?
+        put(root, "map.png", "root")?
+        put(root, "work/map.png", "host")?
+        put(root, "Topic.md", "intro\n\n# Details\n")?
+        put(root, "work/Topic.md", "wrong note")?
+        let s = start(root)?
+        send(mut s, .Open { path: "work/Host.md", fresh: false, line: .None })
+        assert s.pictures.len() == 1 && s.pictures[0].path == "map.png"
+        send(mut s, .Link { at: 1, fresh: true })
+        assert on(s) == "Topic.md"
+        send(mut s, .Tab(0))
+        send(mut s, .Link { at: 2, fresh: false })
+        assert on(s) == "Topic.md" && s.tabs[s.active].buf.caret == 7
+        send(mut s, .Tab(0))
+        send(mut s, .Link { at: 3, fresh: false })
+        assert on(s) == "sub/Child.md"
+    }
+}
+
+test "folder moves distinguish images from notes and preserve short picture identity" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        put(root, "work/map.png", "image")?
+        put(root, "work/map.png.md", "note")?
+        put(root, "work/pic.png", "old winner")?
+        put(root, "other/pic.png", "other")?
+        put(root, "work/lone.png", "unique")?
+        put(root, "Home.md", "![](work/map.png) ![](work/map%2Epng) ![[work/map.png|40]] [note](work/map.png.md) ![[pic.png]] ![[lone.png]]")?
+        send(mut s, .Refresh)
+        send(mut s, .RenameFolder("work"))
+        send(mut s, .Name("Archive/Longer"))
+        send(mut s, .NameOk)
+        assert get(root, "Home.md")? == "![](Archive/Longer/map.png) ![](Archive/Longer/map.png) ![[Archive/Longer/map.png|40]] [note](Archive/Longer/map.png.md) ![[Archive/Longer/pic.png]] ![[lone.png]]"
+    }
+}
+
+test "an unsafe wiki rewrite cancels a move before any changes to disk" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "[[source/Guide#Intro|see]]")?
+        put(root, "source/Guide.md", "guide")?
+        put(root, "pics/pic.png", "image")?
+        put(root, "Other.md", "![[pics/pic.png|40]]")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        for folder in ["source", "pics"] {
+            send(mut s, .RenameFolder(folder.clone()))
+            for bad in ["C#", "C^", "A[b]"] {
+                send(mut s, .Name(bad.clone()))
+                send(mut s, .NameOk)
+                assert !(s.dialog is .None) && !std.sys.Fs.exists("$root/$bad")?
+                assert std.sys.Fs.exists("$root/$folder")?
+                assert get(root, "Home.md")? == "[[source/Guide#Intro|see]]"
+                assert get(root, "Other.md")? == "![[pics/pic.png|40]]"
+            }
+            send(mut s, .Escape)
+        }
+    }
+}
+
+test "a move encodes Markdown paths and leaves fenced link examples untouched" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let example = "~~~~md\n~~~\n[[source/Plan]]\n~~~~ more\n![[source/pic.png]]\n~~~~\n"
+        put(root, "Home.md", "$example[API `call`](source/Plan.md#intro) ![](source/pic%2Epng)")?
+        put(root, "source/Plan.md", "hello")?
+        put(root, "source/pic.png", "image")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .RenameFolder("source"))
+        send(mut s, .Name("C#"))
+        send(mut s, .NameOk)
+        assert std.sys.Fs.exists("$root/C#/Plan.md")?
+        assert get(root, "Home.md")? == "$example[API `call`](C%23/Plan.md#intro) ![](C%23/pic.png)"
+    }
+}
+
+test "moving a competing picture preserves the original short link target" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "![[pic.png]]")?
+        put(root, "old/pic.png", "selected")?
+        put(root, "longer/pic.png", "other")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .RenameFolder("longer"))
+        send(mut s, .Name("a"))
+        send(mut s, .NameOk)
+        assert get(root, "Home.md")? == "![[old/pic.png]]"
     }
 }

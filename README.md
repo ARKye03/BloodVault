@@ -33,7 +33,7 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 - Tabs, back and forward history, a closed tab can be reopened, and a tag list that filters the sidebar.
 - The tabs you left open in a vault are open when you come back to it, each at the line where you were reading.
 - Renaming a note rewrites the links that point to it. Give the new name with folders to move it. Following a plain link to a missing note creates it. A missing heading or block reference reports what could not be found.
-- Create folders with `Ctrl+Shift+N`. Each folder row has buttons to add a note, rename or move the folder, and delete it. Use a path like `Archive/2026` to move a folder. BloodVault updates open tabs and links to the moved notes.
+- Create folders with `Ctrl+Shift+N`. Each folder row has buttons to add a note, rename or move the folder, and delete it. Use a path like `Archive/2026` to move a folder. BloodVault updates open tabs and links to moved notes and pictures. If a replacement would point to another file or break a wiki link, the move stops before the folder changes.
 - Deleting a note or folder asks first and moves it to `.trash` inside the vault. A folder goes there with all its contents.
 - What other programs change in the folder shows up when you come back to the window.
 

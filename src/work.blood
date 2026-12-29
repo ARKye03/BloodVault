@@ -594,7 +594,10 @@ priv fn move_folder(mut s: vault.app.State, from: str, to: Option<str>) needs { 
     let edits: Vec<vault.folders.Edit> = []
     if to is .Some(dest) {
         let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.name_error("Could not read the vault"); return } }
-        edits = vault.folders.plan(got.index, got.pictures, from, dest)
+        match vault.folders.plan(got.index, got.pictures, from, dest) {
+            .Ok(planned) => edits = move planned
+            .Err(why) => { s.name_error(why); return }
+        }
     }
     if vault.disk.move_folder(s.root, from, to) is .Some(why) { s.name_error(why); return }
     s.folder_changed(from, to ?? "")

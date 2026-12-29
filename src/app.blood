@@ -698,16 +698,17 @@ priv fn State.shot(s: State, folder: str, name: str) -> Option<vault.page.Shot> 
 /// Queues the pictures of the note on screen that have not been read yet.
 priv fn State.want_pictures(mut s: State, tab: u64) {
     let folder = vault.path.folder(s.tabs[tab].path)
-    let names = s.tabs[tab].page.wanted.clone()
-    for name in names {
-        if vault.path.find_picture(s.files, folder, name) is .Some(path) {
-            let asked = false
-            for p in s.pictures { if p.path == path { asked = true } }
-            if asked { continue }
-            if s.pictures.len() >= PICTURES_KEPT { s.drop_pictures() }
-            s.pictures.push(Picture { path: path.clone() })
-            s.jobs.push(.Picture { path: move path })
-        }
+    let paths = s.tabs[tab].page.preview_pictures.clone()
+    for name in s.tabs[tab].page.wanted {
+        if vault.path.find_picture(s.files, folder, name) is .Some(path) { paths.push(path.clone()) }
+    }
+    for path in move paths {
+        let asked = false
+        for p in s.pictures { if p.path == path { asked = true; break } }
+        if asked { continue }
+        if s.pictures.len() >= PICTURES_KEPT { s.drop_pictures() }
+        s.pictures.push(Picture { path: path.clone() })
+        s.jobs.push(.Picture { path: move path })
     }
 }
 
@@ -820,6 +821,7 @@ priv fn State.follow(mut s: State, at: u32, fresh: bool) {
         .Task(at) => s.toggle_task(at)
         .Note(name) => s.go(name, fresh, "")
         .Section { name, part } => s.go(name, fresh, part)
+        .Resolved { path, part } => s.open(path, fresh, .None, true, part)
     }
 }
 
@@ -2071,22 +2073,23 @@ priv fn State.preview(s: State, from: u32, link: str, width: f32, mut fonts: vau
     for k in 0..child.targets.len() {
         let target = child.targets[k].clone()
         match target {
-            .Note(n) => child.targets[k] = .Note(s.preview_name(id, n))
-            .Section { name: n, part: p } => child.targets[k] = .Section { name: s.preview_name(id, n), part: p.clone() }
-            .Task(_) => child.targets[k] = .Note(s.preview_name(id, ""))
+            .Note(n) => child.targets[k] = s.preview_target(id, n, "")
+            .Section { name: n, part: p } => child.targets[k] = s.preview_target(id, n, p)
+            .Task(_) => child.targets[k] = .Resolved { path: note.path.clone(), part: "" }
             _ => {}
         }
     }
-    for k in 0..child.wanted.len() {
-        if vault.path.find_picture(s.files, folder, child.wanted[k]) is .Some(path) { child.wanted[k] = path.clone() }
+    for name in std.mem.replace(mut child.wanted, []) {
+        if vault.path.find_picture(s.files, folder, name) is .Some(path) { child.preview_pictures.push(path.clone()) }
     }
     .Some(move child)
 }
 
-priv fn State.preview_name(s: State, from: u32, name: str) -> str {
-    let id = s.ix.resolve(name, from) ?? return name.clone()
-    let path = s.ix.notes[id.to_u64()].path
-    path[0..path.len() - 3].clone()
+priv fn State.preview_target(s: State, from: u32, name: str, part: str) -> vault.page.Target {
+    if s.ix.resolve(name, from) is .Some(id) {
+        return .Resolved { path: s.ix.notes[id.to_u64()].path.clone(), part: part.clone() }
+    }
+    if part.is_empty() { .Note(name.clone()) } else { .Section { name: name.clone(), part: part.clone() } }
 }
 
 /// Follow a directory move in open tabs and their saved navigation state.

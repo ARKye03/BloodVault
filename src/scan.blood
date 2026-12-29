@@ -17,6 +17,7 @@ pub struct Destination {
     pub start: u64
     pub end: u64
     pub markdown: bool = false
+    pub picture: bool = false
 }
 
 /// One `key: value` of the frontmatter, lists joined with commas.
@@ -216,7 +217,10 @@ priv fn hex(b: u8) -> u8 {
 /// The note a Markdown destination points at, `.None` for web links and other files.
 pub fn note_dest(dest: str) -> Option<str> {
     let end = dest.find("#") ?? dest.len()
-    let name = percent_decode(dest[0..end].clone())
+    decoded_note(percent_decode(dest[0..end].clone()))
+}
+
+priv fn decoded_note(name: str) -> Option<str> {
     if name.contains(":") || !vault.path.is_markdown(name) { return .None }
     let start: u64 = if name.starts_with("./") { 2 } else { 0 }
     .Some(name[start..name.len() - 3].clone())
@@ -255,16 +259,22 @@ pub fn facts(text: str, positions: bool = false) -> Facts {
     let at = body_start(text)
     let line: u32 = std.bytes.count_byte(text[0..at], '\n').to_u32()
     let fence: u8 = 0
+    let fence_len: u64 = 0
     while at < n {
         let end = std.bytes.find_byte(text, at, n, '\n')
         let i = at
         while i < end && text.byte(i) == ' ' { i += 1 }
         let mark = if i + 2 < end { text.byte(i) } else { 0 }
-        if (mark == '`' || mark == '~') && text.byte(i + 1) == mark && text.byte(i + 2) == mark && (fence == 0 || fence == mark) {
-            fence = if fence == 0 { mark } else { 0 }
-        } else if fence == 0 {
-            scan_line(text, i, end, line, positions, mut out)
+        let past = i
+        if mark == '`' || mark == '~' {
+            while past < end && text.byte(past) == mark { past += 1 }
         }
+        if fence != 0 {
+            if mark == fence && past - i >= fence_len && text[past..end].trim().is_empty() { fence = 0 }
+        } else if past - i >= 3 {
+            fence = mark
+            fence_len = past - i
+        } else { scan_line(text, i, end, line, positions, mut out) }
         at = end + 1
         line += 1
     }
@@ -291,10 +301,11 @@ priv fn scan_line(text: str, from: u64, end: u64, line: u32, positions: bool, mu
             if stop > 0 && stop <= end {
                 let target = link_target(text[i + 2..stop - 2].clone())
                 if !target.is_empty() {
+                    let picture = i > from && text.byte(i - 1) == '!' && vault.path.is_picture(target)
                     if positions {
                         let start = std.bytes.find(text, i + 2, stop - 2, target)
-                        out.destinations.push(Destination { start, end: start + target.len(), target })
-                    } else { out.links.push(Link { target, line }) }
+                        out.destinations.push(Destination { start, end: start + target.len(), target, picture })
+                    } else if !picture { out.links.push(Link { target, line }) }
                 }
                 i = stop
                 continue
@@ -304,18 +315,21 @@ priv fn scan_line(text: str, from: u64, end: u64, line: u32, positions: bool, mu
         }
         // A task box or unmatched bracket must never swallow later links or code.
         let close = std.bytes.find_byte3(text, i + 1, end, ']', '[', '`')
+        while close < end && text.byte(close) == '`' {
+            close = std.bytes.find_byte3(text, skip_code(text, close, end), end, ']', '[', '`')
+        }
         if close + 1 < end && text.byte(close) == ']' && text.byte(close + 1) == '(' {
             let stop = std.bytes.find_byte(text, close + 2, end, ')')
             if stop < end {
                 let start = close + 2
-                let raw = text[start..stop].clone()
-                if note_dest(raw) is .Some(target) {
+                let past = std.bytes.find_byte(text, start, stop, '#')
+                let name = percent_decode(text[start..past].clone())
+                if decoded_note(name) is .Some(target) {
                     if positions {
-                        let past = std.bytes.find_byte(text, start, stop, '#')
                         out.destinations.push(Destination { target: target.clone(), start, end: past, markdown: true })
                     } else { out.links.push(Link { target: target.clone(), line }) }
-                } else if positions && i > from && text.byte(i - 1) == '!' && vault.path.is_picture(raw) {
-                    out.destinations.push(Destination { target: percent_decode(raw), start, end: stop, markdown: true })
+                } else if positions && i > from && text.byte(i - 1) == '!' && past == stop && !name.contains(":") && vault.path.is_picture(name) {
+                    out.destinations.push(Destination { target: name, start, end: stop, markdown: true, picture: true })
                 }
                 i = stop + 1
                 continue
