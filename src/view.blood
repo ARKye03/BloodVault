@@ -180,9 +180,9 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if s.root.is_empty() { welcome(th, s, mut v) } else {
-                    if s.side_open { side(th, s, mut v) }
+                    if s.panes().side > 0.0 { side(th, s, mut v) }
                     center(th, s, mut v)
-                    if s.panes().info > 0.0 { info(th, s, mut v) }
+                    if s.chat.open { chat(th, s, mut v) } else if s.panes().info > 0.0 { info(th, s, mut v) }
                 }
             }
             status(th, s, mut v)
@@ -235,6 +235,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('r'), ctrl, .Rescan)
     v.key(.Char('\\'), ctrl, .ToggleSide)
     v.key(.Char('g'), ctrl, .ToggleGraph)
+    v.key(.Char('j'), both, .ToggleChat)
     v.key(.Char('l'), both, .ToggleTasks)
     v.key(.Char('i'), both, .Templates)
     v.key(.Char('d'), both, .Calendar(0))
@@ -653,12 +654,12 @@ priv fn tabs(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let bg = v.style(ui.Style { bg: .Some(rgb(th.back)) })
     let h = vault.app.TABS_H
     let p = s.panes()
-    let lead: f32 = if s.mac && !s.side_open { 78.0 } else { 6.0 }
+    let lead: f32 = if s.mac && p.side == 0.0 { 78.0 } else { 6.0 }
     v.row("tabs", ui.Box { w: .Fill, h: fixed(h), align: .Center, pad: ui.Insets { left: lead, right: 6.0 }, style: bg }) { mut v =>
-        icon_button(th, mut v, "side", "Toggle the sidebar", .Side, s.side_open, .ToggleSide)
+        icon_button(th, mut v, "side", "Toggle the sidebar", .Side, p.side > 0.0, .ToggleSide)
         v.spacer("gap", fixed(6.0), fixed(1.0))
         let n = s.tabs.len()
-        let w = if n == 0 { 0.0 } else { std.num.min((s.w - p.side - 150.0 - p.info) / n.to_f32(), 200.0) }
+        let w = if n == 0 { 0.0 } else { std.num.min((p.body - lead - 180.0) / n.to_f32(), 200.0) }
         for i in 0..n {
             let on = i == s.active
             let base = if on { press(th, 0.0, .Some(rgb(th.page))) } else { press(th, 0.0) }
@@ -680,10 +681,11 @@ priv fn tabs(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
+        icon_button(th, mut v, "chat", "Chat (${s.key_name("Ctrl+Shift+J")})", .Chat, s.chat.open, .ToggleChat)
         icon_button(th, mut v, "today", "Calendar (${s.key_name("Ctrl+Shift+D")})", .Calendar, s.month is .Some(_), .Calendar(0))
         icon_button(th, mut v, "tasks", "Tasks (${s.key_name("Ctrl+Shift+L")})", .Tasks, s.tasks is .Some(_), .ToggleTasks)
         icon_button(th, mut v, "graph", "Graph (${s.key_name("Ctrl+G")})", .Graph, s.graph is .Some(_), .ToggleGraph)
-        if n > 0 { icon_button(th, mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
+        if n > 0 { icon_button(th, mut v, "info", "Toggle backlinks", .Info, s.info_open && !s.chat.open, .ToggleInfo) }
     }
 }
 
@@ -1382,6 +1384,90 @@ priv fn typed(move e: ui.InputEvent, dragging: bool, listed: bool, shape: u8) ->
             }
         }
         _ => .Pass
+    }
+}
+
+priv fn chat(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let w = s.panes().info
+    let h = s.chat_h()
+    let p = s.chat
+    let t = p.active
+    let name = if p.grok { "Grok" } else { "Hermes" }
+    let back = v.style(ui.Style { bg: .Some(rgb(th.back)), clip_children: true })
+    v.col("chat", ui.Box { w: fixed(w), h: .Fill, style: back }) { mut v =>
+        fill(mut v, 0.0, 0.0, 1.0, s.h, rgb(th.line))
+        v.row("providers", ui.Box { w: .Fill, h: fixed(52.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 4.0 }) { mut v =>
+            fill(mut v, 0.0, 51.0, w, 1.0, rgb(th.line))
+            if p.waiting {
+                put(mut v, "Waiting for $name...", 18.0, 26.0, w - 64.0, 13.0, 2, th.soft)
+                v.space()
+            } else {
+                choice(th, mut v, "hermes", "Hermes", 74.0, 28.0, !p.grok, .ChatProvider(false))
+                choice(th, mut v, "grok", "Grok", 58.0, 28.0, p.grok, .ChatProvider(true))
+                v.space()
+                choice(th, mut v, "new", "New chat", 78.0, 28.0, false, .ChatNew)
+            }
+            icon_button(th, mut v, "close", "Close chat", .Close, true, .ToggleChat)
+        }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("history", ui.Box { w: .Fill, h: fixed(h), style: clip }) { mut v =>
+            if t.lines.is_empty() {
+                let target = if p.grok { "Grok via the xAI API" } else { "Hermes on this computer" }
+                let note = if p.grok { "Messages and attachments go to xAI." } else { "Your agent can use its configured tools." }
+                put(mut v, target, 20.0, 34.0, w - 40.0, 16.0, 2, th.text)
+                put(mut v, note, 20.0, 65.0, w - 40.0, 13.0, 0, th.soft)
+                put(mut v, "Attach a note or selection to include it.", 20.0, 88.0, w - 40.0, 13.0, 0, th.soft)
+                put(mut v, "New chat clears this conversation locally.", 20.0, 111.0, w - 40.0, 13.0, 0, th.muted)
+            }
+            let at = window_of(t.lines.len(), vault.chat.LINE_H, t.y, h)
+            v.list("list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                for i in at.first..at.end {
+                    let line = t.lines[i]
+                    let mine = line.message % 2 == 0
+                    v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.chat.LINE_H), align: .Center, justify: .End, pad: ui.Insets { right: 8.0 } }) { mut v =>
+                        if line.heading {
+                            put(mut v, if mine { "You" } else { name.clone() }, 20.0, 12.0, 100.0, 12.5, 2, if mine { th.muted } else { th.link })
+                            if !mine { choice(th, mut v, "copy", "Copy", 52.0, 22.0, false, .ChatCopy(line.message)) }
+                        } else if !line.text.is_empty() {
+                            put(mut v, line.text, 20.0, 12.0, w - 42.0, 14.0, 0, if mine { th.soft } else { th.text })
+                        }
+                    }
+                }
+            }
+            track(th, mut v, "scroll", .Chat, t.y, t.height(), h)
+        }
+        wheel(mut v, .Chat)
+        v.row("context", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 4.0 }) { mut v =>
+            fill(mut v, 0.0, 0.0, w, 1.0, rgb(th.line))
+            if !t.label.is_empty() {
+                let caption = fit(mut v, t.label, w - 72.0, 12.5, 1)
+                put(mut v, caption, 18.0, 20.0, w - 72.0, 12.5, 1, th.link)
+                v.space()
+                if !p.waiting { icon_button(th, mut v, "detach", "Remove attachment", .Close, true, .ChatDetach) }
+            } else if !p.waiting && !s.tabs.is_empty() {
+                choice(th, mut v, "note", "+ Note", 68.0, 26.0, false, .ChatAttach(false))
+                choice(th, mut v, "selection", "+ Selection", 94.0, 26.0, false, .ChatAttach(true))
+            } else { put(mut v, "No attachment", 18.0, 20.0, w - 36.0, 12.5, 0, th.muted) }
+        }
+        v.row("compose", ui.Box { w: .Fill, h: fixed(52.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }) { mut v =>
+            if p.waiting {
+                let preview = fit(mut v, t.draft, w - 142.0, 13.5, 0)
+                put(mut v, preview, 18.0, 26.0, w - 142.0, 13.5, 0, th.soft)
+                v.space()
+                choice(th, mut v, "stop", "Stop waiting", 104.0, 32.0, true, .ChatStop)
+            } else {
+                let style = v.style(ui.Style { bg: .Some(rgb(th.page)), ..field_style(th) })
+                v.field("message", "Message $name", t.draft, ui.FieldSpec { w: .Fill, h: fixed(38.0), style }, { move text => .ChatDraft(text) })
+                v.on_key(.Enter, ui.Mods {}, .ChatSend)
+                v.on_key(.Escape, ui.Mods {}, .ToggleChat)
+                choice(th, mut v, "send", "Send", 58.0, 34.0, !t.draft.trim().is_empty(), .ChatSend)
+            }
+        }
+        v.row("destination", ui.Box { w: .Fill, h: fixed(32.0) }) { mut v =>
+            let hint = if p.grok { "xAI API  /  Sends chat history to xAI" } else { "Local agent  /  Tools may run on your PC" }
+            let label = if t.error.is_empty() { hint } else { t.error.clone() }
+            put(mut v, label, 16.0, 12.0, w - 32.0, 12.0, 0, if t.error.is_empty() { th.muted } else { th.link })
+        }
     }
 }
 

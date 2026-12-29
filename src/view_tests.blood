@@ -390,6 +390,33 @@ test "the editor shows the note formatted and opens the block that is clicked" {
     }
 }
 
+test "chat targets the chosen provider and only attaches text on request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        let original = d.s.tabs[0].buf.text.clone()
+        press(mut d, .Char('j'), ui.Mods { cmd: true, shift: true })
+        assert d.s.chat.open && d.s.chat.active.attachment.is_empty()
+        write(mut d, "What is left?")
+        assert d.s.chat.active.draft == "What is left?"
+        click(mut d, 946.0, 669.0)
+        assert d.s.chat.active.attachment == original && d.s.chat.active.label == "Home.md"
+        click(mut d, 1024.0, 26.0)
+        assert d.s.chat.grok && d.s.chat.active.draft.is_empty() && d.s.chat.active.label.is_empty()
+        click(mut d, 951.0, 26.0)
+        assert !d.s.chat.grok && d.s.chat.active.draft == "What is left?"
+        press(mut d, .Enter)
+        assert d.s.chat.waiting
+        click(mut d, 1200.0, 713.0)
+        assert !d.s.chat.waiting && d.s.chat.active.draft == "What is left?"
+        click(mut d, 1180.0, 26.0)
+        assert d.s.chat.active.draft.is_empty() && d.s.chat.active.label.is_empty()
+        click(mut d, 1254.0, 26.0)
+        assert !d.s.chat.open && d.s.tabs[0].buf.text == original && !d.s.tabs[0].dirty
+    }
+}
+
 test "the task list opens from the window and its boxes can be clicked" {
     provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
