@@ -27,6 +27,7 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 - Headings, lists, task boxes you can tick, quotes, callouts, code blocks, tables, links and frontmatter in the reading view. Drag to select text and copy it.
 - Code blocks are colored for Rust, JavaScript, TypeScript, Python, shell, JSON, C, SQL, YAML, TOML, Swift, Kotlin, diff and Blood.
 - Find and replace in the open note, one match or all of them.
+- Runs the [Obsidian plugins](#obsidian-plugins) whose commands edit the open note.
 - `Ctrl+P` lists every command of the app with its key.
 - Dark and light theme.
 - Tabs, back and forward history, a closed tab can be reopened, and a tag list that filters the sidebar.
@@ -115,7 +116,9 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 | `Ctrl+S` | Save |
 | `Alt+Left`, `Alt+Right` | Back, forward |
 | `Ctrl+B`, `Ctrl+I` | Bold, italic |
-| `Ctrl+A`, `Ctrl+C` | Select all, copy |
+| `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
+| `Ctrl+A` | Select all |
+| `Ctrl+X`, `Ctrl+C`, `Ctrl+V` | Cut, copy, paste |
 | `Ctrl+\` | Show or hide the sidebar |
 | `Ctrl+R`, `F5` | Read the folder again |
 | `Ctrl+Shift+O` | Open another folder |
@@ -130,7 +133,7 @@ The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and 
 
 ## Build
 
-You need Blood 0.0.25, and Clang and LLD 22 for the native part of its UI package.
+You need Blood 0.0.25, and Clang and LLD 22 for the C parts: its UI package and the plugin engine.
 
 ```sh
 blood build -o dist/bloodvault.exe
