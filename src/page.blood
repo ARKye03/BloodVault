@@ -101,6 +101,7 @@ pub struct Line {
 @derive(Eq, Show)
 pub enum Target {
     Note { name: str }
+    Section { name: str, part: str }
     Web { url: str }
     Tag { name: str }
     /// The `[` of a task box, as a byte offset in the note.
@@ -529,6 +530,7 @@ priv struct Spans {
     /// Whether this run may hold pictures of its own, listed in `wanted` with the width asked for.
     pictures: bool = false
     wanted: Vec<(str, f32)> = []
+    embeds: Vec<str> = []
     /// Inside a picture that is shown, whose alternative text is not.
     skip: bool = false
 }
@@ -581,11 +583,12 @@ priv fn Spans.wiki(mut s: Spans, inner: str, mut targets: Vec<Target>, known: |s
     let name = vault.scan.link_target(inner)
     let label = vault.scan.link_label(inner)
     let look = s.look()
-    if is_image(name) || name.is_empty() {
+    let part = vault.refs.fragment(inner)
+    if is_image(name) || (name.is_empty() && part.is_empty()) {
         look.ink = .Muted
     } else {
-        look.ink = if known(name) { .Link } else { .Missing }
-        look.link = add_target(mut targets, .Note(move name))
+        look.ink = if name.is_empty() || known(name) { .Link } else { .Missing }
+        look.link = add_target(mut targets, if part.is_empty() { .Note(move name) } else { .Section { name, part } })
     }
     s.add(label, look)
 }
@@ -616,13 +619,16 @@ priv fn Spans.plain(mut s: Spans, text: str, inner: Vec<str>, mut targets: Vec<T
                 from = end
                 continue
             }
-            // `![[note]]` shows as a plain link.
+            // Keep the source link above each preview, including unresolved embeds.
             let cut = if i > from && text.byte(i - 1) == '!' { i - 1 } else { i }
             s.add(text[from..cut].clone(), s.look())
             let name = vault.scan.link_target(inner[k])
             if cut < i && s.pictures && vault.path.is_picture(name) {
                 s.wanted.push((move name, asked_width(vault.scan.link_label(inner[k]))))
-            } else { s.wiki(inner[k], mut targets, known) }
+            } else {
+                if cut < i && s.pictures { s.embeds.push(inner[k].clone()) }
+                s.wiki(inner[k], mut targets, known)
+            }
             i = end
             from = end
             continue
@@ -682,7 +688,16 @@ priv fn Spans.on(mut s: Spans, ev: md.Inline, inner: Vec<str>, mut targets: Vec<
             let raw = std.text.from_utf8_lossy(dest)
             // Anything that is neither a web page nor a note of this vault stays plain text.
             if vault.path.is_web_url(raw) { s.link = add_target(mut targets, .Web(move raw)) }
-            else if vault.scan.note_dest(raw) is .Some(name) { s.link = add_target(mut targets, .Note(move name)) }
+            else {
+                let name: Option<str> = if raw.starts_with("#") { .Some("") } else { vault.scan.note_dest(raw) }
+                if name is .Some(note) {
+                    let hash = raw.find("#") ?? raw.len()
+                    if hash + 1 < raw.len() {
+                        let part = vault.scan.percent_decode(raw[hash + 1..raw.len()].clone())
+                        s.link = add_target(mut targets, .Section { name: note.clone(), part })
+                    } else if !note.is_empty() { s.link = add_target(mut targets, .Note(note.clone())) }
+                }
+            }
         }
         .EndLink => s.link = NO_LINK
         .Image { dest, title: _, safe: _ } => {
@@ -916,11 +931,11 @@ priv fn inline(data: [u8], cell: bool, base: Look, move lead: Vec<Piece>, inner:
 }
 
 /// [[inline]] for a paragraph, which also lists the pictures in it.
-priv fn paragraph(data: [u8], base: Look, move lead: Vec<Piece>, inner: Vec<str>, mut inl: md.Inlines, mut targets: Vec<Target>, known: |str| -> bool) -> (Vec<Piece>, Vec<(str, f32)>) {
+priv fn paragraph(data: [u8], base: Look, move lead: Vec<Piece>, inner: Vec<str>, mut inl: md.Inlines, mut targets: Vec<Target>, known: |str| -> bool) -> (Vec<Piece>, Vec<(str, f32)>, Vec<str>) {
     let s = Spans { pieces: move lead, base, pictures: true }
     inl.parse(data, { ev => s.on(ev, inner, mut targets, known) })
     let wanted = std.mem.replace(mut s.wanted, [])
-    (std.mem.replace(mut s.pieces, []), move wanted)
+    (std.mem.replace(mut s.pieces, []), move wanted, move s.embeds)
 }
 
 /// Lays `text` out for a column `width` points wide. `known` says whether a link has a note.
@@ -930,6 +945,11 @@ pub fn build(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool) -> P
 
 /// [[build]] that also draws the pictures `shot` has ready.
 pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>) -> Page needs { Metrics } {
+    build_linked(text, width, mut fonts, known, shot, { _, _ => .None })
+}
+
+/// The host supplies a single level of previews. Nested embeds remain navigable links.
+pub fn build_linked(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, shot: |str| -> Option<Shot>, embed: |str, f32| -> Option<Page>) -> Page needs { Metrics } {
     let f = Flow { right: width }
     let base = vault.scan.body_start(text)
     if base > 0 { f.props(text, mut fonts) }
@@ -1013,9 +1033,12 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
                         skip = callout(std.text.from_utf8_lossy(data), mut lead)
                     }
                     let rest = data[skip..data.len()]
-                    let (pieces, wanted) = paragraph(rest, look, move lead, inner, mut inl, mut f.page.targets, known)
+                    let (pieces, wanted, embeds) = paragraph(rest, look, move lead, inner, mut inl, mut f.page.targets, known)
                     if wanted.is_empty() || !blank(pieces) { f.text(pieces, BODY_H, BODY_PT, mut fonts) }
                     for w in wanted { f.picture(w.0, w.1, shot(w.0), mut fonts) }
+                    for link in embeds {
+                        if move embed(link, std.num.max(f.right - f.left - 18.0, 40.0)) is .Some(child) { f.include(move child) }
+                    }
                 }
                 .Rule => { f.want(18.0); f.push(.Rule, 1.0, [], false); f.gap = 18.0 }
                 .Code { info, text: span } => {
@@ -1089,6 +1112,41 @@ pub fn build_with(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool,
         }
     }
     move f.page
+}
+
+/// Rebase a preview's offsets into the host page. Every line belongs to
+/// the embed in source mode, so editing never addresses the child buffer.
+priv fn Flow.include(mut f: Flow, move child: Page) {
+    let links = f.page.targets.len().to_u32()
+    let drawings = f.page.drawings.len()
+    let indent = f.left + 18.0
+    let at = f.page.text.len()
+    for t in move child.targets { f.page.targets.push(move t) }
+    for d in move child.drawings { f.page.drawings.push(move d) }
+    for name in move child.wanted { f.page.wanted.push(move name) }
+    f.page.text.push(child.text)
+    for line in move child.lines {
+        line.src = f.src
+        line.x += indent
+        line.y += f.page.h
+        line.at += at
+        for k in 0..line.bars.len() { line.bars[k] += indent }
+        for x in f.bars { line.bars.push(x) }
+        line.bars.push(f.left)
+        if line.kind is .Chart(k) { line.kind = .Chart(k + drawings) }
+        line.mark = match line.mark {
+            .None => .None
+            .Number { x, text } => .Number { x: x + indent, text: text.clone() }
+            .Bullet(x) => .Bullet(x + indent)
+            .Task { x, done, link } => .Task { x: x + indent, done, link: link + links }
+        }
+        for i in 0..line.segs.len() {
+            line.segs[i].at += at
+            if line.segs[i].look.link != NO_LINK { line.segs[i].look.link += links }
+        }
+        f.page.lines.push(move line)
+    }
+    f.page.h += child.h
 }
 
 priv fn empty_box(data: [u8]) -> bool {

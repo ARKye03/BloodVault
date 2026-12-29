@@ -178,3 +178,19 @@ pub fn is_web_url(url: str) -> bool {
     }
     low.byte(rest) != '/'
 }
+
+/// A folder created from the sidebar must be visible on the next scan.
+pub fn clean_folder(raw: str) -> Option<str> {
+    let path = clean(raw)?
+    for part in path.split("/") {
+        if is_ignored_dir(part) || std.text.eq_ignore_ascii_case(part, "node_modules") { return .None }
+    }
+    .Some(move path)
+}
+
+/// Replace an entire folder component, never a common prefix like work/workshop.
+pub fn moved(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if path.starts_with("$from/") { return "$to${path[from.len()..path.len()]}" }
+    path.clone()
+}

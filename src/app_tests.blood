@@ -290,7 +290,7 @@ test "a link to a missing note creates it, inside the vault only" {
         send(mut s, .NewNote)
         send(mut s, .Name("../escape"))
         send(mut s, .NameOk)
-        assert s.dialog is .Name { from: _, text: _, error: _ }
+        assert s.dialog is .Name { from: _, text: _, error: _, folder: false }
         send(mut s, .Name("folder/Fresh"))
         send(mut s, .NameOk)
         assert on(s) == "folder/Fresh.md"
@@ -432,6 +432,10 @@ test "typing [[ offers notes, and taking one closes the link" {
         send(mut s, .Edit(.Insert("m")))
         send(mut s, .Edit(.Go { motion: .Left, extend: false }))
         assert s.suggest is .None
+        send(mut s, .Edit(.All))
+        send(mut s, .Edit(.Insert("![[Pla")))
+        send(mut s, .SuggestPick(0))
+        assert s.tabs[s.active].buf.text == "![[Plan]]"
         // Code keeps its brackets to itself.
         send(mut s, .Edit(.All))
         send(mut s, .Edit(.Insert("```\n[[")))
@@ -662,5 +666,177 @@ test "a note opens where it was left, and keys are named for the computer" {
         assert s.key_name("Ctrl+Shift+T") == "Ctrl+Shift+T"
         s.mac = true
         assert s.key_name("Ctrl+Shift+T") == "\u{2318}\u{21E7}T"
+    }
+}
+
+test "focus notices renamed empty folders and changed or renamed pictures" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$root/Old")?
+        put(root, "one.png", "first")?
+        let s = start(root)?
+        std.sys.Fs.rename("$root/Old", "$root/New")?
+        send(mut s, .Refresh)
+        assert s.ix.folders.contains("New") && !s.ix.folders.contains("Old")
+        std.sys.Fs.rename("$root/one.png", "$root/two.png")?
+        send(mut s, .Refresh)
+        assert s.files == ["two.png"]
+        s.pictures.push(vault.app.Picture { path: "two.png", stamp: vault.disk.picture_stamp(root, "two.png") })
+        send(mut s, .Refresh)
+        assert s.pictures.len() == 1
+        put(root, "two.png", "a replacement")?
+        send(mut s, .Refresh)
+        assert s.pictures.is_empty()
+    }
+}
+
+test "wikilinks and Markdown links jump in new and existing tabs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        put(root, "Home.md", "[[Plan#Next steps|go]] [go](Plan.md#Next%20steps) [[Missing#x]]")?
+        put(root, "work/Plan.md", "[[#^here]]\n\n# Next steps\n\nTarget ^here\n")?
+        send(mut s, .Refresh)
+        send(mut s, .Link { at: 0, fresh: true })
+        assert on(s) == "work/Plan.md" && s.tabs[1].buf.caret == 12
+        send(mut s, .Link { at: 0, fresh: false })
+        assert s.tabs[1].buf.caret == 26
+        send(mut s, .Tab(0))
+        send(mut s, .Link { at: 1, fresh: false })
+        assert s.active == 1 && s.tabs[1].buf.caret == 12
+        send(mut s, .Tab(0))
+        send(mut s, .Link { at: 2, fresh: false })
+        assert s.note_bad && !std.sys.Fs.exists("$root/Missing.md")?
+    }
+}
+
+test "embeds show linked Markdown once and keep child tasks off the host buffer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        let host = "![[Plan#Summary|see]]\n\n![[Notes#^abc]]\n\nAfter"
+        put(root, "Home.md", host)?
+        put(root, "work/Plan.md", "# Summary\n\n**bold** and [[Notes]]\n\n- [ ] action\n\n![[Home]]\n\n# End\n\nhidden")?
+        put(root, "work/Notes.md", "paragraph ^abc\n\nother")?
+        send(mut s, .Refresh)
+        let p = s.tabs[0].page
+        assert p.text.contains("bold") && p.text.contains("paragraph") && !p.text.contains("hidden")
+        assert !p.text.contains("^abc\n\nother") && p.text.count("After") == 1
+        assert p.targets.contains(.Note("work/Notes"))
+        for t in p.targets { assert !(t is .Task(_)) }
+        for l in p.lines {
+            assert l.src < host.len()
+            for seg in l.segs { assert p.text[seg.at..seg.at + seg.text.len()] == seg.text }
+        }
+        put(root, "work/Plan.md", "# Summary\n\nupdated")?
+        send(mut s, .Refresh)
+        assert s.tabs[0].page.text.contains("updated")
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "work/Plan.md"
+    }
+}
+
+test "whole-note embeds skip properties, code spans, and recursive expansion" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        put(root, "Home.md", "![[Plan]]\n\n`![[Plan]]`\n\n![[Home]]\n\n![[Missing#x]]")?
+        put(root, "work/Plan.md", "\u{feff}---\ntitle: Secret\n---\nvisible\n\n![[Home]]")?
+        send(mut s, .Refresh)
+        assert s.tabs[0].page.text.count("visible") == 1
+        assert !s.tabs[0].page.text.contains("Secret")
+        assert s.tabs[0].page.text.contains("Missing#x")
+    }
+}
+
+test "create nested folders and move a tree with its tabs and links" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .NewFolder)
+        for bad in ["../outside", ".obsidian/plugins", "work", "a/.hidden"] {
+            send(mut s, .Name(bad.clone()))
+            send(mut s, .NameOk)
+            assert !(s.dialog is .None)
+        }
+        send(mut s, .Name("Archive/New"))
+        send(mut s, .NameOk)
+        assert s.dialog is .None && s.ix.folders.contains("Archive/New")
+        assert s.opened.contains("Archive")
+        put(root, "work/sub/Log.md", "See [[work/Plan#Intro|go]] and ![[work/Notes#^abc]]")?
+        put(root, "work/other.bin", "opaque")?
+        put(root, "work/map.png", "image")?
+        put(root, "Home.md", "[[work/Plan.md#Intro|see]] ![[work/map.png|50]] ![map](work/map.png)\r\n[x](work/sub/Log.md#Part)\r\n`[[work/Notes]]`\r\n")?
+        send(mut s, .Refresh)
+        send(mut s, .Open { path: "work/Plan.md", fresh: true, line: .None })
+        send(mut s, .Open { path: "work/sub/Log.md", fresh: true, line: .None })
+        send(mut s, .RenameFolder("work"))
+        for bad in ["work/sub/nested", "Archive", "Home.md", ".trash"] {
+            send(mut s, .Name(bad.clone()))
+            send(mut s, .NameOk)
+            assert !(s.dialog is .None) && std.sys.Fs.exists("$root/work")?
+        }
+        send(mut s, .Name("Archive/Old work"))
+        send(mut s, .NameOk)
+        assert s.dialog is .None && !std.sys.Fs.exists("$root/work")?
+        assert on(s) == "Archive/Old work/sub/Log.md"
+        assert get(root, "Archive/Old work/other.bin")? == "opaque"
+        assert get(root, on(s))? == "See [[Archive/Old work/Plan#Intro|go]] and ![[Archive/Old work/Notes#^abc]]"
+        assert get(root, "Home.md")? == "[[Archive/Old work/Plan.md#Intro|see]] ![[Archive/Old work/map.png|50]] ![map](Archive/Old%20work/map.png)\r\n[x](Archive/Old%20work/sub/Log.md#Part)\r\n`[[work/Notes]]`\r\n"
+        assert get(root, "Zeta.md")? == "Links to [[Plan]] twice: [[Archive/Old work/Plan]].\n"
+        assert s.tabs[0].buf.text.contains("Old work/Plan")
+        send(mut s, .Back)
+        assert on(s) == "Archive/Old work/Plan.md"
+    }
+}
+
+test "folder trash confirms, preserves existing items and removes stale tabs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        put(root, ".trash/work/Plan.md", "old")?
+        put(root, "work/sub/data.bin", "opaque")?
+        send(mut s, .Open { path: "work/Plan.md", fresh: true, line: .None })
+        send(mut s, .DeleteFolder("work"))
+        send(mut s, .Answer(.Cancel))
+        assert std.sys.Fs.exists("$root/work")?
+        send(mut s, .DeleteFolder("work"))
+        send(mut s, .Answer(.Delete))
+        assert !s.ix.folders.contains("work") && s.tabs.len() == 1 && on(s) == "Home.md"
+        assert !s.past.contains("work/Plan.md") && !s.closed.contains("work/Plan.md")
+        assert get(root, ".trash/work/Plan.md")? == "old"
+        assert get(root, ".trash/work 2/sub/data.bin")? == "opaque"
+    }
+}
+
+test "a save conflict blocks moving or trashing a dirty folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "work/Plan.md", fresh: false, line: .None })
+        send(mut s, .ToggleMode)
+        send(mut s, .Edit(.Insert("mine")))
+        put(root, "work/Plan.md", "theirs")?
+        send(mut s, .DeleteFolder("work"))
+        send(mut s, .Answer(.Delete))
+        assert s.tabs[0].dirty && get(root, "work/Plan.md")? == "theirs"
+        send(mut s, .RenameFolder("work"))
+        send(mut s, .Name("moved"))
+        send(mut s, .NameOk)
+        assert s.tabs[0].dirty && get(root, "work/Plan.md")? == "theirs"
     }
 }

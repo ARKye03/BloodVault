@@ -217,7 +217,7 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
     let queued = std.mem.replace(mut s.jobs, [])
     for job in move queued {
         match move job {
-            .Read { path: _, fresh: _, line: _, visit: _ } => {}
+            .Read { path: _, fresh: _, line: _, visit: _, part: _ } => {}
             other => rest.push(move other)
         }
     }
@@ -249,7 +249,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
         }
         .Load(root) => load(mut s, root)
-        .Read { path, fresh, line, visit } => {
+        .Read { path, fresh, line, visit, part } => {
             let d = vault.disk.open(s.root, path) catch {
                 std.sys.IoError { kind, path: _ } => {
                     s.say("${vault.path.stem(path)} could not be opened: $kind", true)
@@ -258,6 +258,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             }
             learn(mut s, path, d.text)
             s.show(path, d, fresh, line, visit, .None)
+            s.seek_part(part)
         }
         .Save { path, force } => { let _ = save(mut s, path, force, false) }
         .Autosave(path) => if s.tab_of(path) is .Some(i) && s.tabs[i].dirty { let _ = save(mut s, path, false, true) }
@@ -277,6 +278,14 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             .Conflict => {}
         }
         .Rename { from, to } => rename(mut s, from, to)
+        .MakeFolder(path) => {
+            if vault.disk.make_folder(s.root, path) is .Some(why) { s.name_error(why); return }
+            s.folder_changed("", path)
+            refresh(mut s)
+            s.say("Created $path")
+        }
+        .MoveFolder { from, to } => move_folder(mut s, from, .Some(to.clone()))
+        .TrashFolder(path) => move_folder(mut s, path, .None)
         .Reload(path) => {
             let d = vault.disk.open(s.root, path) catch {
                 std.sys.IoError { kind, path: _ } => { s.say("${vault.path.stem(path)} could not be read: $kind", true); return }
@@ -311,6 +320,9 @@ priv const PICTURE_SIDE: u64 = 1600
 
 /// Reads a picture of the vault and hands it to the window.
 priv fn picture(mut s: vault.app.State, path: str, host: u64) needs { std.sys.Fs, ui.WindowHost } {
+    for i in 0..s.pictures.len() {
+        if s.pictures[i].path == path { s.pictures[i].stamp = vault.disk.picture_stamp(s.root, path) }
+    }
     let data = vault.disk.read_picture(s.root, path) catch {
         std.sys.IoError { .. } => { s.say("${vault.path.file_name(path)} could not be read", true); return }
     }
@@ -410,11 +422,16 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     // A folder that cannot be read right now is left as it was.
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
     s.setup = settings(s.root)
-    let same = got.index.len() == s.ix.len() && got.index.folders.len() == s.ix.folders.len() && got.pictures.len() == s.files.len()
+    let same = got.index.len() == s.ix.len() && got.index.folders == s.ix.folders && got.pictures == s.files
+    if same {
+        for p in s.pictures {
+            if p.stamp != vault.disk.picture_stamp(s.root, p.path) { same = false; break }
+        }
+    }
     let i: u64 = 0
     while same && i < got.index.len() {
         if s.ix.find_path(got.index.notes[i].path) is .Some(id) {
-            same = plain(s.ix.notes[id.to_u64()].text) == plain(got.index.notes[i].text)
+            same = s.ix.notes[id.to_u64()].path == got.index.notes[i].path && plain(s.ix.notes[id.to_u64()].text) == plain(got.index.notes[i].text)
         } else { same = false }
         i += 1
     }
@@ -563,4 +580,37 @@ priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
     let found = vault.search.run(s.ix, raw)
     s.search_ms = .Some(t.elapsed_ns().to_f64() / 1.0e6)
     s.results = move found
+}
+
+priv fn move_folder(mut s: vault.app.State, from: str, to: Option<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if !s.ix.folders.contains(from) { s.name_error("That folder is no longer in the vault"); return }
+    // Autosave ran first. A held tab may still contain the only copy of an edit.
+    for t in s.tabs {
+        if t.dirty && (to.is_some() || t.path.starts_with("$from/")) {
+            s.name_error("Save changes to ${t.path} first")
+            return
+        }
+    }
+    let edits: Vec<vault.folders.Edit> = []
+    if to is .Some(dest) {
+        let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.name_error("Could not read the vault"); return } }
+        edits = vault.folders.plan(got.index, got.pictures, from, dest)
+    }
+    if vault.disk.move_folder(s.root, from, to) is .Some(why) { s.name_error(why); return }
+    s.folder_changed(from, to ?? "")
+    let updated: u64 = 0
+    let failed: u64 = 0
+    for e in edits {
+        if vault.disk.save(s.root, e.path, e.doc, false, true) is .Done(_) { updated += e.count }
+        else { failed += 1 }
+    }
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => {
+        s.say("Folder moved. Could not reload the vault. Try F5", true)
+        return
+    } }
+    s.loaded(s.root.clone(), got)
+    follow_disk(mut s)
+    if to.is_none() { s.say("Moved $from to ${vault.disk.TRASH}") }
+    else if failed > 0 { s.say("Folder moved. Could not update links in $failed notes", true) }
+    else { s.say("Folder moved, $updated links updated") }
 }

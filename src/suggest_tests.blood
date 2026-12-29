@@ -51,3 +51,11 @@ test "pictures are offered by file name and an already closed link is replaced w
     assert vault.suggest.close_of("[[Pl and [[b]]", 4) == (4, false)
     assert vault.suggest.close_of("[[Pl", 4) == (4, false)
 }
+
+test "pictures and notes share the embed picker" {
+    let ix = vault_of()
+    let files: Vec<str> = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png", "h.png"]
+    let got = vault.suggest.embeds(files, "", vault.suggest.notes(ix, "", [], vault.index.NONE))
+    assert got.len() == vault.suggest.SHOWN && got[0].link == "a.png"
+    assert links(got).contains("Home")
+}

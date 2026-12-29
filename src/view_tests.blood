@@ -134,7 +134,7 @@ test "every button in the window does its job" {
         click(mut d, 774.0, 60.0)
         assert d.s.palette is .None && d.s.note.contains("Templates")
         click(mut d, 744.0, 60.0)
-        assert d.s.dialog is .Name { from: .Some(_), text: _, error: _ }
+        assert d.s.dialog is .Name { from: .Some(_), text: _, error: _, folder: false }
         press(mut d, .Escape)
         assert d.s.dialog is .None
         click(mut d, 130.0, 61.0)
@@ -146,7 +146,7 @@ test "every button in the window does its job" {
         assert d.s.palette is .None
         assert d.s.active_path() == "Home.md"
         click(mut d, 182.0, 20.0)
-        assert d.s.dialog is .Name { from: .None, text: _, error: _ }
+        assert d.s.dialog is .Name { from: .None, text: _, error: _, folder: false }
         press(mut d, .Escape)
         // Today's note.
         click(mut d, 898.0, 20.0)
@@ -420,5 +420,26 @@ test "the keys for today's note and for templates work from the window" {
         // The editor has the keyboard again.
         write(mut d, "- [ ] leave")
         assert d.s.tabs[d.s.active].buf.text == "- [ ] pack\n- [ ] leave"
+    }
+}
+
+test "sidebar controls create, rename and trash a folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        click(mut d, 152.0, 20.0)
+        assert d.s.dialog is .Name { from: .None, folder: true, text: _, error: _ }
+        write(mut d, "Archive")
+        press(mut d, .Enter)
+        assert d.s.ix.folders.contains("Archive")
+        click(mut d, 187.0, 143.0)
+        assert d.s.dialog is .Name { from: .None, folder: false, text: "Archive/", error: _ }
+        press(mut d, .Escape)
+        click(mut d, 215.0, 143.0)
+        assert d.s.dialog is .Name { from: .Some("Archive"), folder: true, text: _, error: _ }
+        press(mut d, .Escape)
+        click(mut d, 243.0, 143.0)
+        assert d.s.dialog is .DeleteFolder("Archive")
     }
 }

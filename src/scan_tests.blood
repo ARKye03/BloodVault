@@ -89,3 +89,11 @@ test "any bytes scan without trapping" {
     }
     assert true
 }
+
+test "a task and a code sample before a Markdown link never hide the real targets" {
+    let text = "- [ ] [[work/One]] `[x](work/Fake.md)` [y](work/Two.md#h)"
+    assert targets(text) == "work/One@0 work/Two@0"
+    let f = facts(text, true)
+    assert f.destinations.len() == 2
+    assert text[f.destinations[1].start..f.destinations[1].end] == "work/Two.md"
+}

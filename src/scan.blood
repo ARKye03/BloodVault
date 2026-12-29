@@ -11,6 +11,14 @@ pub struct Link {
     pub line: u32
 }
 
+/// Positions are only collected for link rewriting, never kept in the index.
+pub struct Destination {
+    pub target: str
+    pub start: u64
+    pub end: u64
+    pub markdown: bool = false
+}
+
 /// One `key: value` of the frontmatter, lists joined with commas.
 @derive(Eq, Show)
 pub struct Field {
@@ -20,6 +28,7 @@ pub struct Field {
 
 pub struct Facts {
     pub links: Vec<Link> = []
+    pub destinations: Vec<Destination> = []
     pub tags: Vec<str> = []
     pub aliases: Vec<str> = []
 }
@@ -229,7 +238,7 @@ priv fn skip_code(text: str, at: u64, end: u64) -> u64 {
     at + run
 }
 
-pub fn facts(text: str) -> Facts {
+pub fn facts(text: str, positions: bool = false) -> Facts {
     let out = Facts {}
     for f in fields(text) {
         let key = std.text.ascii_lower_str(f.key)
@@ -254,7 +263,7 @@ pub fn facts(text: str) -> Facts {
         if (mark == '`' || mark == '~') && text.byte(i + 1) == mark && text.byte(i + 2) == mark && (fence == 0 || fence == mark) {
             fence = if fence == 0 { mark } else { 0 }
         } else if fence == 0 {
-            scan_line(text, i, end, line, mut out)
+            scan_line(text, i, end, line, positions, mut out)
         }
         at = end + 1
         line += 1
@@ -262,7 +271,7 @@ pub fn facts(text: str) -> Facts {
     out
 }
 
-priv fn scan_line(text: str, from: u64, end: u64, line: u32, mut out: Facts) {
+priv fn scan_line(text: str, from: u64, end: u64, line: u32, positions: bool, mut out: Facts) {
     let i = from
     loop {
         i = std.bytes.find_byte3(text, i, end, '[', '#', '`')
@@ -281,19 +290,35 @@ priv fn scan_line(text: str, from: u64, end: u64, line: u32, mut out: Facts) {
             let stop = wikilink_end(text, i)
             if stop > 0 && stop <= end {
                 let target = link_target(text[i + 2..stop - 2].clone())
-                if !target.is_empty() { out.links.push(Link { target, line }) }
+                if !target.is_empty() {
+                    if positions {
+                        let start = std.bytes.find(text, i + 2, stop - 2, target)
+                        out.destinations.push(Destination { start, end: start + target.len(), target })
+                    } else { out.links.push(Link { target, line }) }
+                }
                 i = stop
                 continue
             }
             i += 2
             continue
         }
-        // `[text](dest)`: only destinations that are notes matter here.
-        let close = std.bytes.find(text, i, end, "](")
-        if close < end {
+        // A task box or unmatched bracket must never swallow later links or code.
+        let close = std.bytes.find_byte3(text, i + 1, end, ']', '[', '`')
+        if close + 1 < end && text.byte(close) == ']' && text.byte(close + 1) == '(' {
             let stop = std.bytes.find_byte(text, close + 2, end, ')')
             if stop < end {
-                if note_dest(text[close + 2..stop].clone()) is .Some(target) { out.links.push(Link { target, line }) }
+                let start = close + 2
+                let raw = text[start..stop].clone()
+                if note_dest(raw) is .Some(target) {
+                    if positions {
+                        let past = std.bytes.find_byte(text, start, stop, '#')
+                        out.destinations.push(Destination { target: target.clone(), start, end: past, markdown: true })
+                    } else { out.links.push(Link { target: target.clone(), line }) }
+                } else if positions && i > from && text.byte(i - 1) == '!' && vault.path.is_picture(raw) {
+                    out.destinations.push(Destination { target: percent_decode(raw), start, end: stop, markdown: true })
+                }
+                i = stop + 1
+                continue
             }
         }
         i += 1

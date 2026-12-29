@@ -108,6 +108,10 @@ pub enum Msg {
     FindText { text: str }
     FindNext { back: bool }
     NewNote
+    NoteIn { path: str }
+    NewFolder
+    RenameFolder { path: str }
+    DeleteFolder { path: str }
     Rename
     Delete
     /// Read the folder again, quietly.
@@ -153,7 +157,7 @@ pub enum Msg {
 pub enum Job {
     PickFolder
     Load { root: str }
-    Read { path: str, fresh: bool, line: Option<u32>, visit: bool }
+    Read { path: str, fresh: bool, line: Option<u32>, visit: bool, part: str }
     Save { path: str, force: bool }
     /// A save nobody asked for: it says nothing, and never opens a dialog.
     Autosave { path: str }
@@ -161,6 +165,9 @@ pub enum Job {
     CloseSaved { path: str }
     Create { path: str, text: str }
     Rename { from: str, to: str }
+    MakeFolder { path: str }
+    MoveFolder { from: str, to: str }
+    TrashFolder { path: str }
     Reload { path: str }
     Picture { path: str }
     /// Read the folder again and only change what is on screen if something changed there.
@@ -193,7 +200,8 @@ pub enum Dialog {
     Conflict { path: str }
     /// Asking before `path` goes to the trash.
     Delete { path: str }
-    Name { from: Option<str>, text: str, error: str }
+    DeleteFolder { path: str }
+    Name { from: Option<str>, text: str, error: str, folder: bool }
 }
 
 /// What a derived view was built from, so it is only rebuilt when that changes.
@@ -202,7 +210,7 @@ priv struct Stamp { rev: u64 = 0, with: u64 = 0, to: u64 = 0, w: f32 = 0.0, read
 
 /// A picture asked for by a note. `slot` stays 0 until it is uploaded, or for good when it
 /// cannot be read.
-pub struct Picture { pub path: str, pub slot: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+pub struct Picture { pub path: str, pub stamp: Option<std.sys.Stat> = .None, pub slot: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
 
 /// The window holds 256 images; past this many the cache starts over.
 priv const PICTURES_KEPT: u64 = 200
@@ -547,7 +555,7 @@ priv fn State.visit(mut s: State, path: str) {
 }
 
 /// Shows `path`, reading it first unless a tab already has it.
-pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool) {
+pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool, part: str = "") {
     // What is being left is written first, so the tab can be reused.
     s.autosave()
     s.palette = .None
@@ -557,10 +565,21 @@ pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit
     if s.tab_of(path) is .Some(i) {
         s.active = i
         if line is .Some(n) { s.tabs[i].jump_to(n) }
+        s.seek_part(part)
         if visit { s.visit(path) }
         return
     }
-    s.jobs.push(.Read { path: path.clone(), fresh, line, visit })
+    s.jobs.push(.Read { path: path.clone(), fresh, line, visit, part: part.clone() })
+}
+
+/// Resolve against the actual destination buffer, which can be ahead of the index.
+pub fn State.seek_part(mut s: State, part: str) {
+    if part.is_empty() || s.tabs.is_empty() { return }
+    let i = s.active
+    if vault.refs.locate(s.tabs[i].buf.text, part) is .Some(span) {
+        s.tabs[i].jump = .Some(span.start)
+        s.tabs[i].buf.place(span.start, false)
+    } else { s.say("Could not find #$part in this note", true) }
 }
 
 priv fn Tab.jump_to(mut t: Tab, line: u32) {
@@ -664,6 +683,7 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
 
 pub fn State.drop_pictures(mut s: State) {
     for p in s.pictures { if p.slot != 0 { s.dropped.push(p.slot) } }
+    s.zoomed = .None
     s.pictures.clear()
     s.pic_rev += 1
 }
@@ -798,7 +818,8 @@ priv fn State.follow(mut s: State, at: u32, fresh: bool) {
         .Tag(name) => s.filter_by(name)
         .Web(url) => s.jobs.push(.Url(url))
         .Task(at) => s.toggle_task(at)
-        .Note(name) => s.go(name, fresh)
+        .Note(name) => s.go(name, fresh, "")
+        .Section { name, part } => s.go(name, fresh, part)
     }
 }
 
@@ -810,13 +831,15 @@ priv fn State.filter_by(mut s: State, move name: str) {
 }
 
 /// Opens the note `name` links to, or creates it when there is none.
-priv fn State.go(mut s: State, name: str, fresh: bool) {
+priv fn State.go(mut s: State, name: str, fresh: bool, part: str) {
+    if name.is_empty() { s.seek_part(part); return }
     let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
     if s.ix.resolve(name, from) is .Some(id) {
         let path = s.ix.notes[id.to_u64()].path.clone()
-        s.open(path, fresh, .None, true)
+        s.open(path, fresh, .None, true, part)
         return
     }
+    if !part.is_empty() { s.say("Could not find $name in the vault", true); return }
     if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "" }) }
     else { s.say("\"$name\" is not a name a note can have", true) }
 }
@@ -894,7 +917,7 @@ priv fn Tab.offset_at(t: Tab, x: f32, y: f32, cell: f32) -> u64 {
     vault.edit.at_col(t.buf.text, t.rows[r].start, t.rows[r].end, col)
 }
 
-/// Looks at what is being typed: a `[[` still open offers notes, `![[` offers pictures.
+/// Looks at what is being typed: a `[[` still open offers notes, `![[` also offers pictures.
 priv fn State.resuggest(mut s: State) {
     s.suggest = .None
     let i = s.active
@@ -904,11 +927,10 @@ priv fn State.resuggest(mut s: State) {
     if s.tabs[i].in_code(from) { return }
     let query: str = s.tabs[i].buf.text[from..caret].clone()
     let path = s.active_path()
+    let notes = vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
     let items = if from >= 3 && s.tabs[i].buf.text.byte(from - 3) == '!' {
-        vault.suggest.pictures(s.files, query)
-    } else {
-        vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
-    }
+        vault.suggest.embeds(s.files, query, move notes)
+    } else { move notes }
     if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
 }
 
@@ -1341,13 +1363,29 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewNote => if !s.root.is_empty() && s.dialog is .None {
             let dir = vault.path.folder(s.active_path())
             s.palette = .None
-            s.dialog = .Name { from: .None, text: if dir.is_empty() { "" } else { "$dir/" }, error: "" }
+            s.dialog = .Name { folder: false, from: .None, text: if dir.is_empty() { "" } else { "$dir/" }, error: "" }
             cmds.focus(name_id())
+        }
+        .NoteIn(path) => if s.dialog is .None && s.ix.folders.contains(path) {
+            s.dialog = .Name { from: .None, text: "$path/", folder: false, error: "" }
+            cmds.focus(name_id())
+        }
+        .NewFolder => if !s.root.is_empty() && s.dialog is .None {
+            s.palette = .None
+            s.dialog = .Name { from: .None, text: "", folder: true, error: "" }
+            cmds.focus(name_id())
+        }
+        .RenameFolder(path) => if s.dialog is .None && s.ix.folders.contains(path) {
+            s.dialog = .Name { from: .Some(path.clone()), text: path.clone(), folder: true, error: "" }
+            cmds.focus(name_id())
+        }
+        .DeleteFolder(path) => if s.dialog is .None && s.ix.folders.contains(path) {
+            s.dialog = .DeleteFolder(path.clone())
         }
         .Rename => if !s.tabs.is_empty() && s.dialog is .None {
             let path = s.active_path()
             s.palette = .None
-            s.dialog = .Name { text: path[0..path.len() - 3].clone(), from: .Some(path.clone()), error: "" }
+            s.dialog = .Name { folder: false, text: path[0..path.len() - 3].clone(), from: .Some(path.clone()), error: "" }
             cmds.focus(name_id())
         }
         .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
@@ -1358,8 +1396,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dialog = .Delete(s.active_path())
         }
         .Name(text) => {
-            let from: Option<str> = match s.dialog { .Name { from, text: _, error: _ } => from.clone(), _ => return }
-            s.dialog = .Name { from: move from, text, error: "" }
+            let (from, folder) = match s.dialog { .Name { from, text: _, error: _, folder } => (from.clone(), folder), _ => return }
+            s.dialog = .Name { folder, from: move from, text, error: "" }
         }
         .NameOk => s.name_ok()
         .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
@@ -1451,6 +1489,7 @@ priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
         ("open", "Open or search a note", "Ctrl+O"),
         ("new-tab", "Open a note in a new tab", "Ctrl+T"),
         ("new", "New note", "Ctrl+N"),
+        ("new-folder", "New folder", "Ctrl+Shift+N"),
         ("today", "Open today's note", "Ctrl+D"),
         ("tasks", "Show the tasks of the vault", "Ctrl+Shift+L"),
         ("graph", "Show the graph", "Ctrl+G"),
@@ -1481,6 +1520,7 @@ priv fn command_msg(id: str) -> Msg {
         "open" => .Palette
         "new-tab" => .NewTab
         "new" => .NewNote
+        "new-folder" => .NewFolder
         "today" => .Today
         "tasks" => .ToggleTasks
         "graph" => .ToggleGraph
@@ -1729,7 +1769,17 @@ pub fn State.new_name(s: State) -> Option<str> {
 }
 
 priv fn State.name_ok(mut s: State) {
-    let (from, text): (Option<str>, str) = match s.dialog { .Name { from, text, error: _ } => (from.clone(), text.clone()), _ => return }
+    let (from, text, folder) = match s.dialog { .Name { from, text, error: _, folder } => (from.clone(), text.clone(), folder), _ => return }
+    if folder {
+        let rel = vault.path.clean_folder(text) ?? ""
+        if rel.is_empty() { s.name_error("Use a visible folder name inside the vault"); return }
+        if from is .Some(old) {
+            if old == rel { s.dialog = .None; return }
+            s.autosave()
+            s.jobs.push(.MoveFolder { from: old.clone(), to: move rel })
+        } else { s.jobs.push(.MakeFolder(move rel)) }
+        return
+    }
     let rel = vault.path.clean_note(text) ?? ""
     if rel.is_empty() {
         s.name_error("Use a name inside the vault, without < > : \" | ? *")
@@ -1744,11 +1794,11 @@ priv fn State.name_ok(mut s: State) {
 
 /// Shows `why` in the open name dialog, or in the status bar when there is none.
 pub fn State.name_error(mut s: State, why: str) {
-    let (from, text): (Option<str>, str) = match s.dialog {
-        .Name { from, text, error: _ } => (from.clone(), text.clone())
+    let (from, text, folder) = match s.dialog {
+        .Name { from, text, error: _, folder } => (from.clone(), text.clone(), folder)
         _ => { s.say(why.clone(), true); return }
     }
-    s.dialog = .Name { from: move from, text: move text, error: why.clone() }
+    s.dialog = .Name { folder, from: move from, text: move text, error: why.clone() }
 }
 
 priv fn State.answer(mut s: State, choice: Choice) {
@@ -1771,6 +1821,10 @@ priv fn State.answer(mut s: State, choice: Choice) {
             if choice == .Overwrite { s.jobs.push(.Save { path: path.clone(), force: true }) }
             else if choice == .Reload { s.jobs.push(.Reload(path.clone())) }
         }
+        .DeleteFolder(path) => if choice == .Delete {
+            s.autosave()
+            s.jobs.push(.TrashFolder(path.clone()))
+        }
         .Delete(path) => if choice == .Delete { s.jobs.push(.Trash(path.clone())) }
         _ => {}
     }
@@ -1781,7 +1835,7 @@ priv fn State.refind(mut s: State) {
     let i = s.active
     let read = s.tabs[i].mode == .Read
     let pics = if read { s.tabs[i].page_key.pics } else { 0 }
-    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read, pics }
+    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, to: s.ix_rev, read, pics }
     if s.find is .Some(f) && f.key == key { return }
     let open = std.mem.replace(mut s.find, .None)
     if move open is .Some(f) {
@@ -1926,7 +1980,11 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
         if s.tabs[i].page_key != key {
             let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
             let folder = vault.path.folder(s.tabs[i].path)
-            let page = vault.page.build_with(s.tabs[i].buf.text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
+            let child_fonts = vault.page.Fonts.new()
+            let budget: u64 = 1024 * 1024
+            let page = vault.page.build_linked(s.tabs[i].buf.text, w, mut fonts,
+                { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) },
+                { link, width => s.preview(from, link, width, mut child_fonts, mut budget) })
             s.tabs[i].words = count_words(page.text)
             // Offsets into the old page mean nothing in a new one.
             if page.text != s.tabs[i].page.text { s.tabs[i].picked = (0, 0); s.tabs[i].picking = false }
@@ -1989,4 +2047,93 @@ priv fn count_words(text: str) -> u64 {
         inside = !gap
     }
     n
+}
+
+/// Charge the whole source against the budget, since locating a fragment
+/// can parse it all. A preview never expands another preview.
+priv fn State.preview(s: State, from: u32, link: str, width: f32, mut fonts: vault.page.Fonts, mut budget: u64) -> Option<vault.page.Page> needs { vault.page.Metrics } {
+    let name = vault.scan.link_target(link)
+    let part = vault.refs.fragment(link)
+    let id = s.ix.resolve(name, from)?
+    if id == from && part.is_empty() { return .None }
+    let note = s.ix.notes[id.to_u64()]
+    if note.text.len() + 256 > budget { return .None }
+    budget -= note.text.len() + 256
+    let start: u64 = if note.text.starts_with("\u{feff}") { 3 } else { 0 }
+    let source = note.text[start..note.text.len()].clone()
+    let span = vault.refs.locate(source, part)?
+    let text = source[span.start..span.end].clone().replace("\r\n", "\n")
+    if text.trim().is_empty() { return .None }
+    let folder = vault.path.folder(note.path)
+    let child = vault.page.build_with(text, width, mut fonts, { n => s.ix.resolve(n, id).is_some() }, { n => s.shot(folder, n) })
+    // Resolve relative links in the embedded note's folder. Its checkboxes
+    // open that note instead of applying a child byte offset to the parent.
+    for k in 0..child.targets.len() {
+        let target = child.targets[k].clone()
+        match target {
+            .Note(n) => child.targets[k] = .Note(s.preview_name(id, n))
+            .Section { name: n, part: p } => child.targets[k] = .Section { name: s.preview_name(id, n), part: p.clone() }
+            .Task(_) => child.targets[k] = .Note(s.preview_name(id, ""))
+            _ => {}
+        }
+    }
+    for k in 0..child.wanted.len() {
+        if vault.path.find_picture(s.files, folder, child.wanted[k]) is .Some(path) { child.wanted[k] = path.clone() }
+    }
+    .Some(move child)
+}
+
+priv fn State.preview_name(s: State, from: u32, name: str) -> str {
+    let id = s.ix.resolve(name, from) ?? return name.clone()
+    let path = s.ix.notes[id.to_u64()].path
+    path[0..path.len() - 3].clone()
+}
+
+/// Follow a directory move in open tabs and their saved navigation state.
+/// An empty destination means the directory went to the trash.
+pub fn State.folder_changed(mut s: State, from: str, to: str) {
+    let trash = to.is_empty()
+    if !from.is_empty() {
+        let prefix = "$from/"
+        let i = s.tabs.len()
+        while i > 0 {
+            i -= 1
+            if !s.tabs[i].path.starts_with(prefix) { continue }
+            if trash { s.close_tab(i) }
+            else { s.tabs[i].path = vault.path.moved(s.tabs[i].path, from, to) }
+        }
+        let past: Vec<str> = []
+        let at: u64 = 0
+        for i in 0..s.past.len() {
+            if trash && s.past[i].starts_with(prefix) { continue }
+            if i <= s.past_at { at = past.len() }
+            past.push(vault.path.moved(s.past[i], from, to))
+        }
+        s.past = move past
+        s.past_at = at
+        let closed: Vec<str> = []
+        for p in s.closed {
+            if !trash || !p.starts_with(prefix) { closed.push(vault.path.moved(p, from, to)) }
+        }
+        s.closed = move closed
+        let places: Vec<(str, f32)> = []
+        for (p, y) in s.places {
+            if !trash || !p.starts_with(prefix) { places.push((vault.path.moved(p, from, to), y)) }
+        }
+        s.places = move places
+        if s.reading.starts_with(prefix) { s.reading = if trash { "" } else { vault.path.moved(s.reading, from, to) } }
+        for p in s.ix.folders {
+            if (p == from || p.starts_with(prefix)) && s.opened.remove(p) && !trash {
+                let _ = s.opened.insert(vault.path.moved(p, from, to))
+            }
+        }
+    }
+    s.folds += 1
+    s.dialog = .None
+    if !trash {
+        s.filter = .None
+        s.side = .Files
+        s.side_open = true
+        s.reveal_in_tree(to)
+    }
 }

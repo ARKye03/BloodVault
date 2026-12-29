@@ -1,0 +1,23 @@
+namespace vault.refs
+
+priv fn excerpt(text: str, part: str) -> str {
+    let span = locate(text, part) ?? return ""
+    text[span.start..span.end].trim()
+}
+
+test "section ranges stop at the next peer and skip code and frontmatter" {
+    let text = "---\n# Intro\n---\n```\n# Intro\nwrong ^this\n```\n# Intro\nbody\n## Next\nmore\n# End"
+    assert excerpt(text, "intro") == "# Intro\nbody\n## Next\nmore"
+    assert excerpt(text, "Next") == "## Next\nmore"
+    assert excerpt(text, "^this") == ""
+    assert fragment("Name#^id|alias") == "^id"
+    assert fragment("Name^id") == "^id"
+    assert fragment("Name|#label") == ""
+}
+
+test "a block id addresses a paragraph or a preceding block" {
+    let text = "No\n\nfirst line\nsecond line ^abc-1\n\n> quote\n> more\n\n^q\n"
+    assert excerpt(text, "^abc-1") == "first line\nsecond line"
+    assert excerpt(text, "^q") == "> quote\n> more"
+    assert locate(text, "^abc").is_none()
+}

@@ -1,0 +1,65 @@
+/// Plan link changes against the pre-move vault. No filesystem operations
+/// happen while resolving targets, even for links between two moved notes.
+namespace vault.folders
+
+pub struct Edit { pub path: str, pub doc: vault.disk.Doc, pub count: u64 }
+
+/// The future name table lets us keep short links and aliases wherever
+/// they still resolve to the same file after moving a directory.
+priv fn projected(ix: vault.index.Index, from: str, to: str) -> vault.index.Index {
+    let notes: Vec<vault.index.Note> = []
+    for n in ix.notes {
+        let note = vault.index.Note.new(vault.path.moved(n.path, from, to), "")
+        note.aliases = n.aliases.clone()
+        notes.push(move note)
+    }
+    vault.index.build(move notes, [])
+}
+
+priv fn encoded(path: str) -> str {
+    path.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("(", "%28").replace(")", "%29")
+}
+
+pub fn plan(ix: vault.index.Index, files: Vec<str>, from: str, to: str) -> Vec<Edit> {
+    let next = projected(ix, from, to)
+    let edits: Vec<Edit> = []
+    for i in 0..ix.notes.len() {
+        let n = ix.notes[i]
+        if n.links.is_empty() && !n.text.contains("![") { continue }
+        let path = vault.path.moved(n.path, from, to)
+        let owner = next.find_path(path) ?? vault.index.NONE
+        let out = ""
+        let kept: u64 = 0
+        let count: u64 = 0
+        let found = vault.scan.facts(n.text, true)
+        for link in found.destinations {
+            let id = ix.resolve(link.target, i.to_u32()) ?? vault.index.NONE
+            let target = ""
+            if id != vault.index.NONE {
+                let original = ix.notes[id.to_u64()].path
+                let dest = vault.path.moved(original, from, to)
+                if next.resolve(link.target, owner) == next.find_path(dest) { continue }
+                target = if link.markdown { encoded(dest) }
+                    else { dest[0..dest.len() - 3].clone() }
+            } else if vault.path.is_picture(link.target) && link.target.contains("/") {
+                let old = vault.path.find_picture(files, vault.path.folder(n.path), link.target) ?? continue
+                if !old.starts_with("$from/") { continue }
+                let dest = vault.path.moved(old, from, to)
+                target = if link.markdown { encoded(dest) } else { dest.clone() }
+            } else { continue }
+            if link.start < kept { continue }
+            out.push(n.text[kept..link.start])
+            out.push(target)
+            kept = link.end
+            count += 1
+        }
+        if count == 0 { continue }
+        out.push(n.text[kept..n.text.len()])
+        // Preserve the stamp of the bytes we actually edited. A later disk
+        // change must trigger the ordinary conflict check, even after a move.
+        let doc = vault.disk.decode(out)
+        doc.stamp = std.hash.xxh64(n.text, 0)
+        edits.push(Edit { path, doc: move doc, count })
+    }
+    move edits
+}

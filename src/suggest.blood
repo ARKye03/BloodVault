@@ -111,6 +111,18 @@ pub fn pictures(files: Vec<str>, query: str) -> Vec<Pick> {
     out
 }
 
+/// Keep pictures first and reserve space for notes when both match.
+pub fn embeds(files: Vec<str>, query: str, move matches: Vec<Pick>) -> Vec<Pick> {
+    let images = pictures(files, query)
+    let room = SHOWN - std.num.min(matches.len(), SHOWN / 2)
+    while images.len() > room { let _ = images.pop() catch { NotFound {} => break } }
+    for note in move matches {
+        if images.len() >= SHOWN { break }
+        images.push(move note)
+    }
+    move images
+}
+
 /// Where the text to replace ends: past the rest of a name when the link is already closed.
 pub fn close_of(text: str, caret: u64) -> (u64, bool) {
     let end = vault.edit.line_bounds(text, caret).1

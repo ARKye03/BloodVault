@@ -32,8 +32,9 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 - Dark and light theme.
 - Tabs, back and forward history, a closed tab can be reopened, and a tag list that filters the sidebar.
 - The tabs you left open in a vault are open when you come back to it, each at the line where you were reading.
-- Renaming a note rewrites the links that point to it. Give the new name with folders to move it. A link to a note that does not exist creates it.
-- Deleting a note asks first and moves it to `.trash` inside the vault.
+- Renaming a note rewrites the links that point to it. Give the new name with folders to move it. Following a plain link to a missing note creates it. A missing heading or block reference reports what could not be found.
+- Create folders with `Ctrl+Shift+N`. Each folder row has buttons to add a note, rename or move the folder, and delete it. Use a path like `Archive/2026` to move a folder. BloodVault updates open tabs and links to the moved notes.
+- Deleting a note or folder asks first and moves it to `.trash` inside the vault. A folder goes there with all its contents.
 - What other programs change in the folder shows up when you come back to the window.
 
 ## Writing
@@ -42,9 +43,17 @@ The editor shows the note formatted while you type. Only the paragraph under the
 
 ![The formatted editor](docs/live.png)
 
-Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are saved on their own a moment after you stop typing, when you switch tabs and when you close the window. The split view shows the source on one side and the result on the other.
+Type `[[` and it offers the notes of the vault. `![[` offers pictures and notes to embed. Notes are saved on their own a moment after you stop typing, when you switch tabs and when you close the window. The split view shows the source on one side and the result on the other.
 
 ![Split view](docs/editor.png)
+
+## Links and embedded notes
+
+Click `[[Plan#Next steps]]` to jump to that heading. Add a space and an ID such as `^decision-1` to the end of a paragraph, then link to it with `[[Plan#^decision-1]]`. A separate ID line after a quote or list also works. Within the same note, use `[[#Next steps]]` or `[[#^decision-1]]`. Links can have labels, as in `[[Plan#Next steps|what comes next]]`.
+
+Use `![[Plan]]` to show a note beneath the paragraph that mentions it. Use `![[Plan#Next steps]]` for just that section and its subheadings, or `![[Plan#^decision-1]]` for a single block. The link above the preview opens the original. Clicking a task in a preview opens its original note.
+
+Previews use the indexed text and skip frontmatter. They expand one level. Nested embeds and missing targets stay as links. To keep large notes responsive, each page has a 1 MiB preview budget, counting the full source of each embedded note plus a small allowance per embed.
 
 ## Tasks, daily notes and templates
 
@@ -113,6 +122,7 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 | `Ctrl+Shift+L` | Tasks of the vault |
 | `Ctrl+G` | Graph of the vault |
 | `Ctrl+N`, `F2` | New note, rename or move note |
+| `Ctrl+Shift+N` | New folder |
 | `Ctrl+S` | Save |
 | `Alt+Left`, `Alt+Right` | Back, forward |
 | `Ctrl+B`, `Ctrl+I` | Bold, italic |
@@ -186,10 +196,9 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 ## Limits
 
-- Not here yet: sync, embedded notes, canvas files, block references and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
+- Not here yet: sync, canvas files and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
 - Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
 - Formulas cover the everyday part of TeX, not all of it.
-- Folders cannot be created, renamed or deleted from the app, except that a new note can name a folder that does not exist yet.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
 - Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
 - The graph draws up to a few thousand links one by one. In a larger vault it draws a sample of them, and all the links of the point under the pointer.

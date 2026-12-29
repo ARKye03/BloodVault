@@ -97,3 +97,22 @@ test "create and rename never replace a note" {
         assert std.sys.Fs.read_text("$root/moved/Three.md")? == "2"
     }
 }
+
+test "folder operations refuse symlink components and never replace a file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Keep/N.md", "safe")?
+        put(root, "Block", "file")?
+        assert move_folder(root, "Keep", .Some("Block")).is_some()
+        assert make_folder(root, "Block/child").is_some()
+        if !std.os.windows() {
+            std.sys.Fs.symlink("$root/Keep", "$root/Link")?
+            assert make_folder(root, "Link/new").is_some()
+            assert move_folder(root, "Link", .None).is_some()
+            assert !std.sys.Fs.exists("$root/Keep/new")?
+        }
+        assert std.sys.Fs.read_text("$root/Keep/N.md")? == "safe"
+    }
+}

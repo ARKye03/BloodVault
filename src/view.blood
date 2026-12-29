@@ -225,6 +225,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('k'), ctrl, .Palette)
     v.key(.Char('p'), ctrl, .Commands)
     v.key(.Char('n'), ctrl, .NewNote)
+    v.key(.Char('n'), both, .NewFolder)
     v.key(.Char('s'), ctrl, .Save)
     v.key(.Char('e'), ctrl, .ToggleMode)
     v.key(.Char('w'), ctrl, .CloseActive)
@@ -282,12 +283,13 @@ priv fn side(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.col("side", ui.Box { w: fixed(w), h: .Fill, style: back }) { mut v =>
         // A Mac draws the window buttons over the top left corner.
         let lead: f32 = if s.mac { 78.0 } else { 16.0 }
-        let room = w - 100.0 - lead
+        let room = w - 130.0 - lead
         v.row("head", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, gap: 2.0, pad: ui.Insets { left: lead, right: 8.0 } }) { mut v =>
             v.col("name", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let name = fit(mut v, vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/')), room, 13.5, 2)
                 put(mut v, name, 0.0, 20.0, room, 13.5, 2, th.text)
             }
+            icon_button(th, mut v, "new-folder", "New folder", .NewFolder, false, .NewFolder)
             icon_button(th, mut v, "new", "New note", .Plus, false, .NewNote)
             icon_button(th, mut v, "reload", "Read the folder again", .Reload, false, .Rescan)
             icon_button(th, mut v, "folder", "Open another folder", .Folder, false, .PickFolder)
@@ -367,11 +369,17 @@ priv fn tree_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i:
             let x = 14.0 + std.num.min(depth, 8).to_f32() * 14.0
             let style = v.style(press(th, 0.0))
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), align: .Center, pad: ui.Insets { left: x - 3.0 }, style }) { mut v =>
-                let name = fit(mut v, vault.path.file_name(path), w - x - 30.0, 13.0, 1)
-                put(mut v, name, x + 18.0, 14.0, w - x - 30.0, 13.0, 1, th.soft)
-                icon(th, mut v, "i", if open { .Down } else { .Right }, th.muted)
+                v.row("fold", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    let room = w - x - 106.0
+                    let name = fit(mut v, vault.path.file_name(path), room, 13.0, 1)
+                    put(mut v, name, 21.0, 14.0, room, 13.0, 1, th.soft)
+                    icon(th, mut v, "i", if open { .Down } else { .Right }, th.muted)
+                }
+                v.on_click(.Fold(path.clone()))
+                icon_button(th, mut v, "add", "New note in $path", .Plus, false, .NoteIn(path.clone()))
+                icon_button(th, mut v, "move", "Rename or move $path", .Pencil, false, .RenameFolder(path.clone()))
+                icon_button(th, mut v, "trash", "Move $path to trash", .Trash, false, .DeleteFolder(path.clone()))
             }
-            v.on_click(.Fold(path.clone()))
         }
         .Note { path, depth } => {
             let on = !s.tabs.is_empty() && s.tabs[s.active].path == path
@@ -1690,14 +1698,23 @@ priv fn dialog(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             let text = v.style(ui.Style { overlay: true, font: ui.Font.sized(13.5, 0), color: .Some(rgb(th.soft)) })
             match s.dialog {
                 .None => {}
-                .Name { from, text: value, error } => {
-                    v.text("head", if from is .Some(_) { "Rename note" } else { "New note" }, head)
+                .DeleteFolder(path) => {
+                    v.text("head", "Delete this folder and all its contents?", head)
+                    v.text("text", "$path and everything inside it will move to .trash.", text)
+                    buttons(th, mut v, "Delete", .Answer(.Delete), .None)
+                }
+                .Name { from, text: value, error, folder } => {
+                    let title = if folder {
+                        if from is .Some(_) { "Rename or move folder" } else { "New folder" }
+                    } else if from is .Some(_) { "Rename note" } else { "New note" }
+                    v.text("head", title, head)
                     let field = v.style(ui.Style { overlay: true, ..field_style(th) })
                     v.field("name", "Name, with folders if you like", value, ui.FieldSpec { w: .Fill, h: fixed(36.0), style: field }, { move t => .Name(t) })
                     v.on_key(.Enter, ui.Mods {}, .NameOk)
                     v.on_key(.Escape, ui.Mods {}, .Escape)
                     let red = v.style(ui.Style { overlay: true, font: ui.Font.sized(13.0, 0), color: .Some(rgb(th.link)) })
-                    let hint = if from is .Some(_) { "Links to this note are updated in the other notes." } else { "Use a slash to put it in a folder: Projects/Ideas" }
+                    let hint = if folder { "Use a vault path like Projects/Ideas. Slashes create folders." }
+                        else if from is .Some(_) { "Links to this note are updated in the other notes." } else { "Use a slash to put it in a folder: Projects/Ideas" }
                     if error.is_empty() { v.text("hint", hint, text) } else { v.text("error", error, red) }
                     buttons(th, mut v, if from is .Some(_) { "Rename" } else { "Create" }, .NameOk, .None)
                 }
@@ -1719,7 +1736,7 @@ priv fn dialog(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                 }
             }
             // The card covers the window's own shortcuts, so Escape is bound here too.
-            if !(s.dialog is .Name { from: _, text: _, error: _ }) { v.key(.Escape, ui.Mods {}, .Escape) }
+            if !(s.dialog is .Name { from: _, text: _, error: _, folder: _ }) { v.key(.Escape, ui.Mods {}, .Escape) }
         }
         v.on_click(.Idle)
     }
