@@ -67,6 +67,99 @@ priv fn kept(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     std.text.from_utf8_lossy(data.view_of())
 }
 
+/// The plugins the user turned on in this vault, kept outside it, so a vault copied from
+/// someone else never arrives with its code already allowed.
+priv fn enabled_file(root: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() || root.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "plugins-${std.hash.xxh64(root, 0)}.txt")
+}
+
+priv fn enabled(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let file = enabled_file(root)
+    if file.is_empty() { return [] }
+    let data = std.sys.Fs.read_regular_bounded(file, 65536) catch { std.sys.IoError { .. } => return [] }
+    vault.plugins.listed(std.text.from_utf8_lossy(data.view_of()))
+}
+
+priv fn keep_enabled(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Env } {
+    let file = enabled_file(s.root)
+    if file.is_empty() { return }
+    let list = ""
+    for p in s.plugins { if p.on { list.push("${p.id}\n") } }
+    try {
+        if list.is_empty() {
+            if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        } else {
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(list))?
+        }
+    } catch { std.sys.IoError { .. } => s.say("The list of plugins that are on could not be saved", true) }
+}
+
+/// Past this size a main.js is left alone.
+priv const PLUGIN_MAX: u64 = 8388608
+
+priv fn code_of(root: str, id: str) -> str needs { std.sys.Fs } { vault.disk.text(root, "${vault.plugins.FOLDER}/$id/main.js", PLUGIN_MAX) }
+
+priv fn data_of(root: str, id: str) -> str needs { std.sys.Fs } { vault.disk.text(root, "${vault.plugins.FOLDER}/$id/data.json", 1048576) }
+
+/// Asks a plugin that is on for its commands. One that cannot run is switched off.
+priv fn ask_commands(mut s: vault.app.State, i: u64) needs { std.sys.Fs, vault.plugins.Js } {
+    let id = s.plugins[i].id.clone()
+    let code = code_of(s.root, id)
+    try {
+        let got = vault.plugins.commands(code, data_of(s.root, id))?
+        s.plugins[i].commands = move got
+    } catch {
+        vault.plugins.Broke.Refused { why } => {
+            s.plugins[i].on = false
+            s.say("${s.plugins[i].name} cannot run here: $why", true)
+        }
+    }
+}
+
+/// Finds the plugins of the vault. Only those the user turned on run.
+pub fn find_plugins(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Env, vault.plugins.Js } {
+    let on = enabled(s.root)
+    let found: Vec<vault.plugins.Plugin> = []
+    for id in vault.disk.folders(s.root, vault.plugins.FOLDER) {
+        let manifest = vault.disk.text(s.root, "${vault.plugins.FOLDER}/$id/manifest.json", 65536)
+        if manifest.is_empty() { continue }
+        let allowed = false
+        for x in on { if x == id { allowed = true } }
+        found.push(vault.plugins.Plugin { id: id.clone(), name: vault.plugins.name_of(manifest, id), on: allowed })
+    }
+    s.plugins = move found
+    for i in 0..s.plugins.len() { if s.plugins[i].on { ask_commands(mut s, i) } }
+}
+
+priv fn toggle_plugin(mut s: vault.app.State, id: str) needs { std.sys.Fs, std.sys.Env, vault.plugins.Js } {
+    for i in 0..s.plugins.len() {
+        if s.plugins[i].id != id { continue }
+        s.plugins[i].on = !s.plugins[i].on
+        s.plugins[i].commands = []
+        if s.plugins[i].on {
+            ask_commands(mut s, i)
+            if s.plugins[i].on { s.say("${s.plugins[i].name} is on: ${s.plugins[i].commands.len()} commands in Ctrl+P") }
+        } else { s.say("${s.plugins[i].name} is off") }
+        keep_enabled(mut s)
+        return
+    }
+}
+
+priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sys.Fs, vault.plugins.Js } {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let text = s.tabs[i].buf.text.clone()
+    let (a, z) = s.tabs[i].buf.selection()
+    let code = code_of(s.root, id)
+    try {
+        let ran = vault.plugins.run(code, data_of(s.root, id), command, s.tabs[i].path, text[0..a].clone(), text[a..z].clone(), text[z..text.len()].clone())?
+        s.take_plugin(ran)
+    } catch { vault.plugins.Broke.Refused { why } => s.say("The plugin stopped: $why", true) }
+}
+
 /// Opens the tabs `session` lists. Only notes the vault holds are opened.
 pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
     let front: u64 = 0
@@ -97,7 +190,7 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs } {
 }
 
 /// Runs every queued job. Returns whether there were any.
-pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
     if s.jobs.is_empty() { return false }
     // A job may queue another, such as picking a folder and then reading it.
@@ -108,8 +201,10 @@ pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sy
     true
 }
 
-priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
     match job {
+        .Toggle(id) => toggle_plugin(mut s, id)
+        .Plugin { id, command } => run_plugin(mut s, id, command)
         .PickFolder => {
             if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }
             let opts = ui.desktop.OpenFileOptions { title: .Some("Open a folder of notes"), can_choose_files: false, can_choose_directories: true }
@@ -230,7 +325,7 @@ priv fn learn(mut s: vault.app.State, path: str, text: str) {
     s.ix_rev += 1
 }
 
-priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.plugins.Js } {
     let got = vault.disk.load(root) catch {
         std.sys.IoError { kind, path: _ } => {
             s.loading = false
@@ -241,6 +336,7 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
     let known = s.root == root
     s.setup = settings(root)
     s.loaded(root, got)
+    find_plugins(mut s)
     if !known {
         remember(root)
         if s.tabs.is_empty() { restore(mut s, kept(root)) }

@@ -120,6 +120,8 @@ pub enum Msg {
     Today
     /// The list of templates to insert.
     Templates
+    /// The commands of the plugins, and turning them on and off.
+    Commands
     GraphPress { x: f32, y: f32 }
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
@@ -150,6 +152,10 @@ pub enum Job {
     Today
     /// Put the template at `path` where the caret is. It needs the date and time.
     Insert { path: str }
+    /// Turn a plugin of the vault on or off.
+    Toggle { id: str }
+    /// Run a command of a plugin over the open note.
+    Plugin { id: str, command: str }
     Copy { text: str }
     Paste
     Search
@@ -188,6 +194,14 @@ pub struct Find {
 }
 
 pub fn nothing() -> (u64, u64) { (0, 0) }
+
+/// One row of the command list. An empty `command` turns the plugin on or off.
+pub struct Action {
+    pub title: str
+    pub hint: str
+    pub plugin: str
+    pub command: str
+}
 
 pub struct Tab {
     pub path: str
@@ -277,6 +291,10 @@ pub struct State {
     pub setup: vault.daily.Setup = vault.daily.Setup {}
     /// The palette lists templates to insert instead of notes to open.
     pub inserting: bool = false
+    /// The palette lists plugin commands instead of notes.
+    pub commanding: bool = false
+    pub actions: Vec<Action> = []
+    pub plugins: Vec<vault.plugins.Plugin> = []
     /// Open while a `[[` link is being typed.
     pub suggest: Option<vault.suggest.Suggest> = .None
     /// Picture files of the vault.
@@ -1188,14 +1206,26 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Palette => if s.palette is .Some(_) { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
             s.inserting = false
+            s.commanding = false
             s.palette = .Some("")
             s.sel = 0
             s.jobs.push(.Search)
             cmds.focus(query_id())
         }
-        .Query(text) => { s.palette = .Some(text); s.sel = 0; s.jobs.push(.Search) }
+        .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
+            s.inserting = false
+            s.commanding = true
+            s.palette = .Some("")
+            s.offer()
+            cmds.focus(query_id())
+        }
+        .Query(text) => {
+            s.palette = .Some(text)
+            s.sel = 0
+            if s.commanding { s.offer() } else { s.jobs.push(.Search) }
+        }
         .Step(by) => {
-            let n = s.results.hits.len().to_i64()
+            let n = s.choices().to_i64()
             if n > 0 { s.sel = ((s.sel.to_i64() + by + n) % n).to_u64() }
         }
         .Pick { at, fresh } => s.pick(at, fresh)
@@ -1213,7 +1243,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReadRelease => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picking = false }
         .ReadCopy => s.copy_picked()
         .ReadAll => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picked = (0, s.tabs[i].page.text.len()) }
-        .PickHere(fresh) => if s.results.hits.is_empty() {
+        .PickHere(fresh) => if s.commanding { s.act(s.sel) } else if s.results.hits.is_empty() {
             if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "" }) }
         } else { s.pick(s.sel, fresh) }
         .Escape => if s.leave_overlay() { s.focus_editor(mut cmds) }
@@ -1317,7 +1347,80 @@ priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
     s.scroll(area, part * total - view / 2.0 - now)
 }
 
+/// How many rows the palette holds.
+pub fn State.choices(s: State) -> u64 { if s.commanding { s.actions.len() } else { s.results.hits.len() } }
+
+/// Lists what matches the query: commands of the plugins that are on, then the switches.
+priv fn State.offer(mut s: State) {
+    let query = vault.scan.fold(s.palette ?? "")
+    let out: Vec<Action> = []
+    for p in s.plugins {
+        if !p.on { continue }
+        for c in p.commands { out.push(Action { title: "${p.name}: ${c.name}", hint: "", plugin: p.id.clone(), command: c.id.clone() }) }
+    }
+    for p in s.plugins {
+        let title = if p.on { "Turn off ${p.name}" } else { "Turn on ${p.name}" }
+        out.push(Action { title, hint: if p.on { "" } else { "runs its code" }, plugin: p.id.clone(), command: "" })
+    }
+    // Rows that hold the query as typed go first: a plugin's name can hold some of its words.
+    let kept: Vec<Action> = []
+    let loose: Vec<Action> = []
+    for a in move out {
+        let title = vault.scan.fold(a.title)
+        let all = true
+        for word in query.split(" ") { if !word.is_empty() && !title.contains(word) { all = false } }
+        if !all { continue }
+        if title.contains(query) { kept.push(move a) } else { loose.push(move a) }
+    }
+    for a in move loose { kept.push(move a) }
+    s.actions = move kept
+    s.sel = 0
+}
+
+/// Carries out a row of the command list.
+priv fn State.act(mut s: State, at: u64) {
+    if at >= s.actions.len() { return }
+    let id = s.actions[at].plugin.clone()
+    let command = s.actions[at].command.clone()
+    s.palette = .None
+    if command.is_empty() { s.jobs.push(.Toggle(id)); return }
+    if s.tabs.is_empty() { s.say("Open a note first"); return }
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+    s.graph = .None
+    s.tasks = .None
+    s.jobs.push(.Plugin { id, command })
+    s.grab = true
+}
+
+/// Puts what a plugin left into the open note, as one step that Ctrl+Z takes back.
+pub fn State.take_plugin(mut s: State, ran: vault.plugins.Ran) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let old = s.tabs[i].buf.text.clone()
+    let new = "${ran.head}${ran.sel}${ran.tail}"
+    if new != old {
+        // Only the part that differs is replaced, and never from the middle of a character.
+        let a: u64 = 0
+        while a < old.len() && a < new.len() && old.byte(a) == new.byte(a) { a += 1 }
+        while a > 0 && a < old.len() && old.byte(a) >= 0x80 && old.byte(a) < 0xC0 { a -= 1 }
+        let z: u64 = 0
+        while z < old.len() - a && z < new.len() - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+        while z > 0 && old.byte(old.len() - z) >= 0x80 && old.byte(old.len() - z) < 0xC0 { z -= 1 }
+        s.tabs[i].buf.seal()
+        s.tabs[i].buf.replace(a, old.len() - z, new[a..new.len() - z].clone())
+        s.tabs[i].buf.seal()
+        s.tabs[i].touch()
+        let cols = cols_for(s)
+        s.tabs[i].rewrap(cols)
+    }
+    s.tabs[i].buf.anchor = ran.head.len()
+    s.tabs[i].buf.caret = ran.head.len() + ran.sel.len()
+    for n in ran.notices { s.say(n.clone()) }
+    if new == old && ran.notices.is_empty() { s.say("The command changed nothing") }
+}
+
 priv fn State.pick(mut s: State, at: u64, fresh: bool) {
+    if s.commanding { s.act(at); return }
     if at >= s.results.hits.len() { return }
     let h = s.results.hits[at]
     if h.note.to_u64() >= s.ix.len() { return }
@@ -1339,6 +1442,7 @@ priv fn State.start_templates(mut s: State) -> bool {
     s.graph = .None
     s.tasks = .None
     s.inserting = true
+    s.commanding = false
     s.palette = .Some("")
     s.sel = 0
     s.jobs.push(.Search)
@@ -1380,7 +1484,7 @@ pub fn State.insert_template(mut s: State, from: str, now: std.time.DateTime) {
 
 /// The note the palette offers to create when nothing matches.
 pub fn State.new_name(s: State) -> Option<str> {
-    if s.inserting { return .None }
+    if s.inserting || s.commanding { return .None }
     let raw: str = s.palette ?? ""
     let q = raw.trim()
     if q.is_empty() || q.contains("#") || q.contains("\"") { return .None }

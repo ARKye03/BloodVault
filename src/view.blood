@@ -127,7 +127,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('o'), ctrl, .PickFolder)
     if s.root.is_empty() { return }
     v.key(.Char('k'), ctrl, .Palette)
-    v.key(.Char('p'), ctrl, .Palette)
+    v.key(.Char('p'), ctrl, .Commands)
     v.key(.Char('n'), ctrl, .NewNote)
     v.key(.Char('s'), ctrl, .Save)
     v.key(.Char('e'), ctrl, .ToggleMode)
@@ -1372,14 +1372,14 @@ priv fn over(st: ui.Style) -> ui.Style { ui.Style { overlay: true, blocks_input:
 priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let w = std.num.min(s.w - 60.0, 640.0)
     let back = scrim(mut v)
-    let n = s.results.hits.len()
+    let n = s.choices()
     let shown = std.num.min(n, vault.app.HITS_SHOWN)
     let query: str = s.palette.clone() ?? ""
     v.col("palette", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 84.0 }, style: back }) { mut v =>
         let style = card(mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
             let plain = v.style(ui.Style { overlay: true, bg: .Some(rgb(SURFACE)), color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(RED)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
-            v.field("query", if s.inserting { "Search templates" } else { "Search names, text and #tags" }, query, ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
+            v.field("query", if s.commanding { "Run a command" } else if s.inserting { "Search templates" } else { "Search names, text and #tags" }, query,ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
             v.on_key(.Down, ui.Mods {}, .Step(1))
             v.on_key(.Up, ui.Mods {}, .Step(-1))
             v.on_key(.PageDown, ui.Mods {}, .Step(8))
@@ -1391,18 +1391,20 @@ priv fn palette(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.rect("rule", ui.Box { w: .Fill, h: fixed(1.0), style: rule })
             let first = if s.sel < shown { 0 } else { std.num.min(s.sel + 1, n) - shown }
             v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
-                for i in first..first + shown { hit_row(s, mut v, i, w - 12.0) }
-                if n == 0 { no_hits(s, mut v, query, w - 12.0) }
+                for i in first..first + shown { if s.commanding { action_row(s, mut v, i, w - 12.0) } else { hit_row(s, mut v, i, w - 12.0) } }
+                if n == 0 { if s.commanding { no_actions(s, mut v, w - 12.0) } else { no_hits(s, mut v, query, w - 12.0) } }
             }
             wheel_steps(mut v)
             let foot = v.style(ui.Style { overlay: true, bg: .Some(rgb(0x191b1f)) })
             v.row("foot", ui.Box { w: .Fill, h: fixed(32.0), style: foot }) { mut v =>
                 let took = if s.search_ms is .Some(t) && !query.trim().is_empty() { " in ${ms(t)}" } else { "" }
-                let label = if s.inserting { "${grouped(s.results.total)} templates" }
+                let label = if s.commanding && s.plugins.len() == 1 { "1 plugin in this vault" }
+                    else if s.commanding { "${grouped(s.plugins.len())} plugins in this vault" }
+                    else if s.inserting { "${grouped(s.results.total)} templates" }
                     else if query.trim().is_empty() { "${grouped(s.ix.len())} notes" }
                     else { "${grouped(s.results.total)} matches$took" }
                 put(mut v, label, 18.0, 16.0, 300.0, 12.0, 0, SOFT)
-                let help = if s.inserting { "Enter inserts it at the cursor" } else { "Enter opens, Ctrl+Enter in a new tab" }
+                let help = if s.commanding { "Enter runs it over the open note" } else if s.inserting { "Enter inserts it at the cursor" } else { "Enter opens, Ctrl+Enter in a new tab" }
                 let hw = v.measure_text(help, ui.Font.sized(12.0, 0))
                 put(mut v, help, w - 18.0 - hw, 16.0, hw, 12.0, 0, MUTED)
             }
@@ -1452,6 +1454,34 @@ priv fn hit_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f3
         .Down { button: .Left, clicks: _ } => if e.mods.cmd { .Send(.Pick { at: i, fresh: true }) } else { .Pass }
         _ => .Pass
     } }
+}
+
+/// One plugin command, or a switch for a plugin.
+priv fn action_row(s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64, w: f32) {
+    if i >= s.actions.len() { return }
+    let on = i == s.sel
+    let base = if on { press(7.0, .Some(tint(RED, 0.18))) } else { press(7.0) }
+    let style = v.style(over(base))
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(38.0), style }) { mut v =>
+        let hint = s.actions[i].hint.clone()
+        let hw: f32 = if hint.is_empty() { 0.0 } else { v.measure_text(hint, ui.Font.sized(12.0, 0)) }
+        let title = fit(mut v, s.actions[i].title, w - hw - 42.0, 14.0, 0)
+        put(mut v, title, 14.0, 19.0, w - hw - 28.0, 14.0, 0, TEXT)
+        if hw > 0.0 { put(mut v, hint, w - 14.0 - hw, 19.0, hw, 12.0, 0, MUTED) }
+    }
+    v.on_click(.Pick { at: i, fresh: false })
+    v.on_input { move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => step(dy)
+        _ => .Pass
+    } }
+}
+
+priv fn no_actions(s: vault.app.State, mut v: ui.View<vault.app.Msg>, w: f32) {
+    let bare = v.style(over(ui.Style {}))
+    v.row("nothing", ui.Box { w: .Fill, h: fixed(40.0), style: bare }) { mut v =>
+        let text = if s.plugins.is_empty() { "This vault has no plugins in .obsidian/plugins." } else { "Nothing matches." }
+        put(mut v, text, 14.0, 20.0, w - 32.0, 13.0, 0, SOFT)
+    }
 }
 
 /// `line` from a little before its first match, so the match is always on screen.
