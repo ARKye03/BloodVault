@@ -619,7 +619,9 @@ test "the command list runs the app, and a closed tab comes back" {
         send(mut s, .Query("Home"))
         send(mut s, .PickHere(false))
         assert s.tabs.len() == 2 && on(s) == "Home.md"
-        send(mut s, .ToggleTheme)
+        // Not run as a job: writing it down would change the theme of whoever runs the tests.
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut s, .ToggleTheme, mut cmds)
         assert s.light
     }
 }
