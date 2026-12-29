@@ -13,6 +13,7 @@ pub struct Note {
     /// File name without the extension.
     pub name: str
     pub created: Option<std.time.DateTime> = .None
+    pub bytes: u64
     pub modified: str = ""
     pub text: str
     /// Folded name, path and text.
@@ -53,11 +54,14 @@ pub struct Index {
 }
 
 pub fn Note.new(path: str, move text: str) -> Note {
+    let bytes = text.len()
+    if text.starts_with("\u{feff}") { text = text[3..bytes].clone() }
     let f = vault.scan.facts(text)
     let name = vault.path.stem(path)
     let keys: Vec<str> = []
     for l in f.links { keys.push(link_key(l.target)) }
     Note {
+        bytes
         name_fold: vault.scan.fold(name)
         path_fold: vault.scan.fold(path)
         text_fold: vault.scan.fold(text)

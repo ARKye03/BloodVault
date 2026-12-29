@@ -370,6 +370,8 @@ priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, 
     if s.ix.find_path(path) is .Some(id) && vault.path.resolve(s.root, path) is .Some(full) {
         s.ix.notes[id.to_u64()].created = if original is .Some(_) { original } else { vault.disk.created(s.root, path) }
         s.ix.notes[id.to_u64()].modified = vault.disk.modified(full)
+        let stat = std.sys.Fs.stat(full) catch { std.sys.IoError { .. } => { s.ix_rev += 1; return } }
+        s.ix.notes[id.to_u64()].bytes = stat.len
     }
     s.ix_rev += 1
 }
@@ -427,11 +429,13 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     // A folder that cannot be read right now is left as it was.
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
     s.setup = settings(s.root)
-    let same = got.index.len() == s.ix.len() && got.index.folders.len() == s.ix.folders.len() && got.pictures.len() == s.files.len()
+    let same = got.index.len() == s.ix.len() && got.index.folders == s.ix.folders && got.pictures == s.files && got.skipped.len() == s.skipped
     let i: u64 = 0
     while same && i < got.index.len() {
         if s.ix.find_path(got.index.notes[i].path) is .Some(id) {
-            same = plain(s.ix.notes[id.to_u64()].text) == plain(got.index.notes[i].text)
+            let previous = s.ix.notes[id.to_u64()]
+            same = previous.path == got.index.notes[i].path && previous.modified == got.index.notes[i].modified
+                && previous.bytes == got.index.notes[i].bytes && plain(previous.text) == plain(got.index.notes[i].text)
         } else { same = false }
         i += 1
     }
@@ -542,6 +546,8 @@ priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, s
 
 priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => return false }
+    let id = s.ix.find_path(path) ?? return false
+    if plain(s.ix.notes[id.to_u64()].text) != d.text { return false }
     let next = vault.disk.Doc { text: plain(text), crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp }
     if !(vault.disk.save(s.root, path, next) is .Done(_)) { return false }
     learn(mut s, path, next.text)
