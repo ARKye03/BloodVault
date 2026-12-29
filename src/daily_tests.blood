@@ -74,3 +74,17 @@ test "calendar respects the first weekday, leap days and periodic overrides" {
     assert vault.daily.path(set, [], vault.daily.shift(feb, 28)) == .Some("Log/2024/02/29.md")
     assert vault.daily.first(feb, 1) == vault.daily.first(march, 0)
 }
+
+test "Templater uses literal arguments, calendar offsets and a byte cursor" {
+    let now = at("2024-03-01T14:07:09Z")
+    let born = at("2022-01-20T01:02:03Z")
+    let code = "<%* const x = '{{date}}'; %> <% tp.file.title.toUpperCase() %>"
+    let raw = "<% tp.file.folder(true) %>/<% tp.file.folder() %>/<% tp.file.title %> <% tp.file.cursor() %><% tp.file.creation_date() %> <% tp.date.now(\"Do MMMM YYYY\", -1) %> <% tp.date.tomorrow() %> <% tp.date.yesterday() %> <% tp.date.now('YYYY-MM-DD', 'P-1M') %> $code"
+    let got = vault.templater.expand(raw, "A/B/Salí.md", now, .Some(born), { s => s.clone() })
+    assert got.cursor == .Some("A/B/B/Salí ".len())
+    assert got.text == "A/B/B/Salí 2022-01-20 01:02 29th February 2024 2024-03-02 2024-02-29 2024-02-01 $code"
+    for raw in ["<% tp.date.now(foo) %>", "<% tp.file.creation_date() %>", "<%* x++ %>", "<% tp.file.title + 1 %>", "<% open"] {
+        let result = vault.templater.expand(raw, "A.md", now, .None, { s => s.clone() })
+        assert result.text == raw
+    }
+}

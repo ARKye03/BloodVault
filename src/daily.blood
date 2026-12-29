@@ -143,6 +143,14 @@ pub fn stamp(format: str, at: std.time.DateTime) -> Option<str> {
             out.push(format[i + 1..end])
             i = end + 1
             from = i
+        } else if c == 'D' && i + 1 < n && format.byte(i + 1) == 'o' {
+            let day = at.date.day.to_u64()
+            let suffix = if day >= 11 && day <= 13 { "th" } else if day % 10 == 1 { "st" }
+                else if day % 10 == 2 { "nd" } else if day % 10 == 3 { "rd" } else { "th" }
+            out.push(format[from..i])
+            out.push("$day$suffix")
+            i += 2
+            from = i
         } else if is_letter(c) {
             let end = i + 1
             while end < n && format.byte(end) == c { end += 1 }
