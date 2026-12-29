@@ -24,9 +24,13 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 - Search by name, folder, text and `#tag` in one box. Each result shows the line that matched. The time under the list is measured on every keystroke.
 - Backlinks for the open note, with the line that links to it. Click one to jump to that line.
 - Reading view, editor and a split view of both. `Ctrl+E` switches.
-- Headings, lists, task boxes you can tick, quotes, code blocks, tables, links and frontmatter in the reading view. Drag to select text and copy it.
-- Tabs, back and forward history, find in note, and a tag list that filters the sidebar.
-- The tabs you left open in a vault are open when you come back to it.
+- Headings, lists, task boxes you can tick, quotes, callouts, code blocks, tables, links and frontmatter in the reading view. Drag to select text and copy it.
+- Code blocks are colored for Rust, JavaScript, TypeScript, Python, shell, JSON, C, SQL, YAML, TOML, Swift, Kotlin, diff and Blood.
+- Find and replace in the open note, one match or all of them.
+- `Ctrl+P` lists every command of the app with its key.
+- Dark and light theme.
+- Tabs, back and forward history, a closed tab can be reopened, and a tag list that filters the sidebar.
+- The tabs you left open in a vault are open when you come back to it, each at the line where you were reading.
 - Renaming a note rewrites the links that point to it. Give the new name with folders to move it. A link to a note that does not exist creates it.
 - Deleting a note asks first and moves it to `.trash` inside the vault.
 - What other programs change in the folder shows up when you come back to the window.
@@ -43,19 +47,31 @@ Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are
 
 ## Tasks, daily notes and templates
 
-`Ctrl+T` lists every open task box of the vault, grouped by note. Tick one there or jump to its line.
+`Ctrl+Shift+L` lists every open task box of the vault, grouped by note. Tick one there or jump to its line. In the editor, `Ctrl+L` ticks or unticks the task under the cursor.
 
 ![Task list](docs/tasks.png)
 
-`Ctrl+D` opens the note of today and makes it if it is not there. `Ctrl+Shift+T` inserts a template where the cursor is. Both use what the vault already has in `.obsidian` for daily notes and templates (folder, date format, template). Without that, the daily note goes in the root as `YYYY-MM-DD.md`, templates come from a folder called `Templates`, and `Templates/Daily.md` starts each day. `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` are filled in.
+`Ctrl+D` opens the note of today and makes it if it is not there. `Ctrl+Shift+I` inserts a template where the cursor is. Both use what the vault already has in `.obsidian` for daily notes and templates (folder, date format, template). Without that, the daily note goes in the root as `YYYY-MM-DD.md`, templates come from a folder called `Templates`, and `Templates/Daily.md` starts each day. `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` are filled in.
 
-## Diagrams
+## Formulas, charts and diagrams
 
-Mermaid flowcharts are drawn by the app itself, with no web view.
+All of it is drawn by the app itself, with no web view.
+
+![Formulas, highlighted code, a pie chart and a bar chart](docs/charts.png)
+
+Formulas are written in TeX, between `$` in a line or between `$$` on their own: fractions, roots, powers, subscripts, sums, Greek letters and the usual signs. Matrices and other environments stay as code, and a price such as `$5` stays a price.
+
+Mermaid `pie` and `xychart-beta` blocks become charts.
+
+The same note in the light theme:
+
+![The light theme](docs/light.png)
+
+Mermaid flowcharts:
 
 ![A Mermaid flowchart](docs/mermaid.png)
 
-`graph` and `flowchart` in the four directions, the common node shapes, solid, dotted and thick lines, and text on them. A chart with `subgraph`, and any other kind of diagram, stays on screen as code.
+`graph` and `flowchart` in the four directions, the common node shapes, solid, dotted and thick lines, and text on them. A flowchart with `subgraph`, and any other kind of diagram, stays on screen as code.
 
 ## Graph and pictures
 
@@ -63,7 +79,7 @@ Mermaid flowcharts are drawn by the app itself, with no web view.
 
 ![Graph of 330 notes](docs/graph.png)
 
-Pictures of the vault show in the reading view, written as `![[photo.png]]`, `![[photo.png|300]]` to set a width, or `![text](photo.png)`. PNG, JPEG, GIF (first frame), WebP and BMP. Pictures on the web are not downloaded.
+Pictures of the vault show in the reading view, written as `![[photo.png]]`, `![[photo.png|300]]` to set a width, or `![text](photo.png)`. PNG, JPEG, GIF (first frame), WebP and BMP. Click a picture to see it large. Pictures on the web are not downloaded.
 
 ![A note with a picture](docs/pictures.png)
 
@@ -73,7 +89,7 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 ## Obsidian plugins
 
-`Ctrl+P` lists the plugins found in `.obsidian/plugins`. They are all off until you turn one on, and then its commands show in the same list. A command rewrites the open note as one step, so `Ctrl+Z` takes it back.
+The plugins found in `.obsidian/plugins` show in the `Ctrl+P` list. They are all off until you turn one on (type `turn` to find the switches), and then its commands show in the same list. A command rewrites the open note as one step, so `Ctrl+Z` takes it back.
 
 This covers one kind of plugin: the ones whose commands edit the text of the note that is open. They run in [QuickJS](https://github.com/quickjs-ng/quickjs), a small JavaScript engine, with no access to files, the network or other programs. A plugin gets the note and its own `data.json`, and hands the note back. Panels, settings tabs, ribbon buttons, editor extensions and anything that reads other notes do not work.
 
@@ -83,25 +99,28 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 
 | Key | Action |
 | :--- | :--- |
-| `Ctrl+K` | Search or jump to a note |
-| `Ctrl+P` | Run a plugin command |
+| `Ctrl+O`, `Ctrl+K` | Open or search a note |
+| `Ctrl+P` | Commands of the app and of your plugins |
+| `Ctrl+T`, `Ctrl+Shift+T` | Open in a new tab, reopen the closed one |
+| `Ctrl+Tab`, `Ctrl+1` to `Ctrl+9`, `Ctrl+W` | Next tab, pick a tab (9 is the last), close it |
 | `Ctrl+E` | Switch between reading and editing |
+| `Ctrl+L` | Tick or untick a task |
+| `Ctrl+F`, `F3`, `Shift+F3` | Find in note, next, previous |
+| `Ctrl+H` | Find and replace |
 | `Ctrl+D` | Note of today |
-| `Ctrl+Shift+T` | Insert a template |
-| `Ctrl+T` | Tasks of the vault |
+| `Ctrl+Shift+I` | Insert a template |
+| `Ctrl+Shift+L` | Tasks of the vault |
 | `Ctrl+G` | Graph of the vault |
 | `Ctrl+N`, `F2` | New note, rename or move note |
 | `Ctrl+S` | Save |
-| `Ctrl+F`, `F3`, `Shift+F3` | Find in note, next, previous |
 | `Alt+Left`, `Alt+Right` | Back, forward |
-| `Ctrl+Tab`, `Ctrl+W` | Next tab, close tab |
 | `Ctrl+B`, `Ctrl+I` | Bold, italic |
 | `Ctrl+A`, `Ctrl+C` | Select all, copy |
 | `Ctrl+\` | Show or hide the sidebar |
 | `Ctrl+R`, `F5` | Read the folder again |
-| `Ctrl+O` | Open another folder |
+| `Ctrl+Shift+O` | Open another folder |
 
-`Ctrl` with a click, or the middle button, opens a link or a result in a new tab.
+`Ctrl` with a click, or the middle button, opens a link or a result in a new tab. On a Mac, read `Cmd` for `Ctrl`.
 
 ## Download
 
@@ -137,6 +156,8 @@ BloodVault 0.1.0 and Obsidian 1.16.2 on the same 5,000 generated notes (10 MB). 
 | Private memory at rest | 193 MB | 460 MB |
 | Processes | 1 | 4 |
 
+Those are the figures of 0.1.0. The program has grown since: with the plugin engine the file is now 5.5 MB.
+
 [Every sample](bench/results-0.1.0-2026-12-28.jsonl). To repeat it, close Obsidian, `pip install psutil pillow`, build, and run:
 
 ```sh
@@ -158,13 +179,13 @@ What the numbers mean:
 
 Every path goes through one function that refuses `..`, absolute paths, drive letters, alternate streams and device names. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder and the tabs open in each one, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 
-- Not here yet: sync, embedded notes, canvas files, block references and diagrams other than flowcharts.
+- Not here yet: sync, embedded notes, canvas files, block references and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
 - Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
-- Code blocks have no syntax colors.
+- Formulas cover the everyday part of TeX, not all of it.
 - Folders cannot be created, renamed or deleted from the app, except that a new note can name a folder that does not exist yet.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
 - Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
