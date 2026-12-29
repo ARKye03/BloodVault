@@ -88,6 +88,8 @@ pub enum Msg {
     Scroll { area: Area, by: f32 }
     ScrollTo { area: Area, part: f32 }
     ReadKey { by: f32 }
+    Calendar { by: i64 }
+    Day { index: u64 }
     Palette
     Query { text: str }
     QueryTick { row: u64 }
@@ -280,6 +282,8 @@ pub struct State {
     pub index_ms: f64 = 0.0
     pub search_ms: Option<f64> = .None
     pub ram_mb: u64 = 0
+    pub now: Option<std.time.DateTime> = .None
+    pub month: Option<std.time.DateTime> = .None
     pub date_key: str = ""
     pub skipped: u64 = 0
     pub tabs: Vec<Tab> = []
@@ -1141,6 +1145,7 @@ priv fn State.follow_editor(mut s: State) {
 }
 
 priv fn State.leave_overlay(mut s: State) -> bool {
+    if s.month is .Some(_) { s.month = .None; return true }
     if s.zoomed is .Some(_) { s.zoomed = .None; return true }
     if s.suggest is .Some(_) { s.suggest = .None; return true }
     if !(s.dialog is .None) { s.dialog = .None; return true }
@@ -1383,9 +1388,20 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .TasksShowDone => s.show_done()
         .TaskTick(at) => s.tick_task(at)
         .TaskOpen(at) => { s.open_task(at); s.focus_editor(mut cmds) }
+        .Calendar(by) => if s.now is .Some(now) && s.dialog is .None {
+            s.palette = .None
+            let base = if by == 0 { now } else { s.month ?? now }
+            s.month = .Some(vault.daily.first(base, by))
+        }
+        .Day(index) => if s.month is .Some(day) {
+            s.month = .None
+            s.autosave()
+            s.today(vault.daily.shift(day, index.to_i64()))
+        }
         .Today => if !s.root.is_empty() && s.dialog is .None {
             s.autosave()
             s.palette = .None
+            s.month = .None
             s.jobs.push(.Today)
         }
         .Templates => if s.start_templates() { cmds.focus(query_id()) }
@@ -1465,6 +1481,7 @@ priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
         ("open", "Open or search a note", "Ctrl+O"),
         ("new-tab", "Open a note in a new tab", "Ctrl+T"),
         ("new", "New note", "Ctrl+N"),
+        ("calendar", "Show calendar", "Ctrl+Shift+D"),
         ("today", "Open today's note", "Ctrl+D"),
         ("tasks", "Show the tasks of the vault", "Ctrl+Shift+L"),
         ("graph", "Show the graph", "Ctrl+G"),
@@ -1495,6 +1512,7 @@ priv fn command_msg(id: str) -> Msg {
         "open" => .Palette
         "new-tab" => .NewTab
         "new" => .NewNote
+        "calendar" => .Calendar(0)
         "today" => .Today
         "tasks" => .ToggleTasks
         "graph" => .ToggleGraph

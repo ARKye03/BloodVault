@@ -148,8 +148,12 @@ test "every button in the window does its job" {
         click(mut d, 182.0, 20.0)
         assert d.s.dialog is .Name { from: .None, text: _, error: _ }
         press(mut d, .Escape)
-        // Today's note.
+        // The calendar opens before a daily note is chosen.
         click(mut d, 898.0, 20.0)
+        assert d.s.month is .Some(_)
+        assert d.s.active_path() == "Home.md"
+        click(mut d, 728.0, 258.0)
+        assert d.s.month is .None
         assert d.s.active_path() != "Home.md" && d.s.ix.len() == 4
         // The close button of the tab.
         assert d.s.tabs.len() == 1

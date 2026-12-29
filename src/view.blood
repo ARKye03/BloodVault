@@ -188,6 +188,7 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             status(th, s, mut v)
         }
         if s.suggest is .Some(g) { suggestions(th, s, g, mut v) }
+        if s.month is .Some(day) { calendar(th, s, day, mut v) }
         if s.palette is .Some(_) { palette(th, s, mut v) }
         if !(s.dialog is .None) { dialog(th, s, mut v) }
         if s.zoomed is .Some(slot) { zoom(th, s, slot, mut v) }
@@ -202,6 +203,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let none = ui.Mods {}
     v.key(.Escape, none, .Escape)
     let both = ui.Mods { cmd: true, shift: true }
+    if s.month is .Some(_) { return }
     v.key(.Char('o'), both, .PickFolder)
     if s.root.is_empty() {
         v.key(.Char('o'), ctrl, .PickFolder)
@@ -234,6 +236,7 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('g'), ctrl, .ToggleGraph)
     v.key(.Char('l'), both, .ToggleTasks)
     v.key(.Char('i'), both, .Templates)
+    v.key(.Char('d'), both, .Calendar(0))
     v.key(.Char('d'), ctrl, .Today)
     v.key(.F(5), none, .Rescan)
     v.key(.F(2), none, .Rename)
@@ -668,7 +671,7 @@ priv fn tabs(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
             v.on_input { move e => match e.kind { .Down { button: .Middle, clicks: _ } => .Send(.CloseTab(i)), _ => .Pass } }
         }
         v.space()
-        icon_button(th, mut v, "today", "Today's note (${s.key_name("Ctrl+D")})", .Calendar, false, .Today)
+        icon_button(th, mut v, "today", "Calendar (${s.key_name("Ctrl+Shift+D")})", .Calendar, s.month is .Some(_), .Calendar(0))
         icon_button(th, mut v, "tasks", "Tasks (${s.key_name("Ctrl+Shift+L")})", .Tasks, s.tasks is .Some(_), .ToggleTasks)
         icon_button(th, mut v, "graph", "Graph (${s.key_name("Ctrl+G")})", .Graph, s.graph is .Some(_), .ToggleGraph)
         if n > 0 { icon_button(th, mut v, "info", "Toggle backlinks", .Info, s.info_open, .ToggleInfo) }
@@ -1778,4 +1781,50 @@ priv fn query_row(th: Look, q: vault.dql.Results, s: vault.app.State, mut v: ui.
     }
     v.on_click(.Pick { at: i, fresh: false })
     wheel_steps(mut v)
+}
+
+priv fn calendar(th: Look, s: vault.app.State, day: std.time.DateTime, mut v: ui.View<vault.app.Msg>) {
+    let back = scrim(mut v)
+    let start = vault.daily.offset(day, s.setup.start)
+    let count = std.time.days_in_month(day.date.year, day.date.month).to_u64()
+    v.col("calendar", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: back }) { mut v =>
+        let style = card(th, mut v)
+        v.col("month", ui.Box { w: fixed(382.0), h: .Hug, pad: ui.Insets.xy(16.0, 14.0), style }) { mut v =>
+            v.row("nav", ui.Box { w: .Fill, h: fixed(38.0), align: .Center }) { mut v =>
+                put(mut v, vault.daily.stamp("MMMM YYYY", day) ?? "", 10.0, 18.0, 180.0, 18.0, 1, th.strong)
+                v.space()
+                choice(th, mut v, "today", "Today", 60.0, 28.0, false, .Today)
+                icon_button(th, mut v, "prev", "Previous month", .Left, false, .Calendar(-1))
+                icon_button(th, mut v, "next", "Next month", .Right, false, .Calendar(1))
+            }
+            v.row("week", ui.Box { w: .Fill, h: fixed(32.0) }) { mut v =>
+                for i in 0..7 {
+                    let d = vault.daily.shift(day, i.to_i64() - start.to_i64())
+                    put(mut v, vault.daily.stamp("ddd", d) ?? "", i.to_f32() * 50.0 + 12.0, 16.0, 37.0, 12.0, 0, th.muted)
+                }
+            }
+            for row in 0..6 {
+                v.row_ix(row, ui.Box { w: .Fill, h: fixed(42.0) }) { mut v =>
+                    for j in 0..7 {
+                        let i = row * 7 + j
+                        if i < start || i >= start + count { v.spacer("gap$i", fixed(50.0), fixed(42.0)); continue }
+                        let d = vault.daily.shift(day, (i - start).to_i64())
+                        let file = vault.daily.path(s.setup, s.ix.folders, d) ?? ""
+                        let exists = !file.is_empty() && s.ix.find_path(file) is .Some(_)
+                        let now = "${d.date}" == s.date_key
+                        let bg = v.style(press(th, 8.0, if now { .Some(rgb(th.red)) } else { .None }))
+                        v.col("day$i", box_of(50.0, 42.0, bg)) { mut v =>
+                            let color = if now { 0xffffff } else if exists { th.text } else { th.soft }
+                            let _ = v.paint_text("${d.date.day.to_u64()}", ui.PaintText { at: ui.Rect.new(0.0, 6.0, 50.0, 26.0), color: rgb(color), font: ui.Font.aligned(14.0, 1, .Center) })
+                            if exists { fill(mut v, 23.0, 32.0, 4.0, 4.0, rgb(if now { 0xffffff } else { th.link }), 2.0) }
+                        }
+                        v.on_click(.Day(i - start))
+                        v.describe_click_label(if exists { "Open $file" } else { "Create $file" })
+                    }
+                }
+            }
+        }
+        v.on_click(.Idle)
+    }
+    v.on_click(.Escape)
 }
