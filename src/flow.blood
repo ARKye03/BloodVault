@@ -37,7 +37,7 @@ pub struct Graph {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Ink { Fill, Border, Wire, Back, Text, Note }
+pub enum Ink { Fill, Border, Wire, Back, Text, Note, S0, S1, S2, S3, S4 }
 
 @derive(Copy)
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub radius: f32, pub ink: Ink }
@@ -48,7 +48,8 @@ pub struct Stroke { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32, pub widt
 @derive(Copy)
 pub struct Tri { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub cx: f32, pub cy: f32, pub ink: Ink }
 
-pub struct Word { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub ink: Ink }
+/// `size` 0 means that of the drawing.
+pub struct Word { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub ink: Ink, pub size: f32 = 0.0, pub face: u8 = 0 }
 
 /// Painted in this order: strokes and triangles, then rectangles, then words.
 pub struct Drawing {

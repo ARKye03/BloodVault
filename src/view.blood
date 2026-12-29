@@ -859,6 +859,11 @@ priv fn chart_ink(th: Look, ink: vault.flow.Ink) -> ui.Color {
         .Back => rgb(th.page)
         .Text => rgb(th.text)
         .Note => rgb(th.soft)
+        .S0 => rgb(th.red)
+        .S1 => rgb(0x4c8fdd)
+        .S2 => rgb(0x4aa866)
+        .S3 => rgb(0xdd9a35)
+        .S4 => rgb(0x9a6fd0)
     }
 }
 
@@ -883,8 +888,9 @@ priv fn chart(th: Look, mut v: ui.View<vault.app.Msg>, d: vault.flow.Drawing, x:
     v.col("boxes", ui.Box { w: .Fill, h: fixed(h) }) { mut v =>
         for r in d.rects { fill(mut v, x + r.x, 4.0 + r.y, r.w, r.h, chart_ink(th, r.ink), r.radius) }
         for word in d.words {
-            let at = ui.Rect.new(x + word.x, 4.0 + word.y, word.w + 8.0, d.size * 1.4)
-            let _ = v.paint_text(word.text, ui.PaintText { at, color: chart_ink(th, word.ink), font: ui.Font.sized(d.size, vault.page.BODY) })
+            let size = if word.size > 0.0 { word.size } else { d.size }
+            let at = ui.Rect.new(x + word.x, 4.0 + word.y, word.w + 8.0, size * 1.4)
+            let _ = v.paint_text(word.text, ui.PaintText { at, color: chart_ink(th, word.ink), font: ui.Font.sized(size, word.face) })
         }
     }
 }
