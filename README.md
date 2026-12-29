@@ -71,6 +71,14 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 ![Notes under a tag](docs/tags.png)
 
+## Obsidian plugins
+
+`Ctrl+P` lists the plugins found in `.obsidian/plugins`. They are all off until you turn one on, and then its commands show in the same list. A command rewrites the open note as one step, so `Ctrl+Z` takes it back.
+
+This covers one kind of plugin: the ones whose commands edit the text of the note that is open. They run in [QuickJS](https://github.com/quickjs-ng/quickjs), a small JavaScript engine, with no access to files, the network or other programs. A plugin gets the note and its own `data.json`, and hands the note back. Panels, settings tabs, ribbon buttons, editor extensions and anything that reads other notes do not work.
+
+So far the one tried with its real released code is [Sort and Permute lines](https://github.com/Vinzent03/obsidian-sort-and-permute-lines) 0.9.0.
+
 ## Keys
 
 | Key | Action |
