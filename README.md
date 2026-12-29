@@ -36,6 +36,28 @@ BloodVault reads every note in a folder into memory when it opens. Search, backl
 - Deleting a note asks first and moves it to `.trash` inside the vault.
 - What other programs change in the folder shows up when you come back to the window.
 
+## Dataview
+
+Open a note with a `dataview` block or type a query in `Ctrl+K`. In the palette, use the arrow keys or wheel to move through results and Enter to open a note. The checkbox writes back to the original task. The query itself is never saved by the palette.
+
+![A table, tasks and links in a field journal](docs/dataview.png)
+
+```dataview
+TABLE owner AS Lead, stage AS Status, due AS Deadline
+FROM #field AND -"Archive"
+WHERE due AND due >= date(today)
+SORT due ASC
+LIMIT 10
+```
+
+![A query typed directly in the palette](docs/palette.png)
+
+- `LIST`, `TABLE` and `TASK` read the saved index. Sources include nested tags, quoted folders, links to `[[Note]]`, `outgoing([[Note]])`, parentheses, `and`, `or` and `-`.
+- Use simple frontmatter, `key:: value` or `[key:: value]`, comparisons, `contains`, ISO dates and `date(today)`. Task rows expose `text`, `line` and `completed`.
+- Supported file fields include `name`, `link`, `path`, `folder`, `ext`, `size`, `day`, `mtime`, `mday`, `tags`, `etags`, `aliases`, `inlinks` and `outlinks`.
+- This is a subset of [Dataview](https://blacksmithgu.github.io/obsidian-dataview/queries/query-types/). Use clauses in the order above. Unsupported query syntax leaves the block visible with an explanation. DataviewJS stays code.
+
+
 ## Writing
 
 The editor shows the note formatted while you type. Only the paragraph under the cursor shows its Markdown symbols, so you fix a link or a heading where you are.
@@ -47,6 +69,10 @@ Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are
 ![Split view](docs/editor.png)
 
 ## Tasks, daily notes and templates
+
+Open the month with the calendar icon or `Ctrl+Shift+D`. Dots mark existing daily notes. Click a date to open it or create it from the configured template. Today and `Ctrl+D` go straight to the current day. The calendar reads Daily Notes, daily overrides in Periodic Notes and Calendar's explicit first weekday. The fallback is Monday.
+
+![The month view over existing daily notes](docs/calendar.png)
 
 `Ctrl+Shift+L` lists every open task box of the vault, grouped by note. Tick one there or jump to its line. In the editor, `Ctrl+L` ticks or unticks the task under the cursor.
 
