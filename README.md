@@ -136,6 +136,19 @@ This covers one kind of plugin: the ones whose commands edit the text of the not
 
 So far the one tried with its real released code is [Sort and Permute lines](https://github.com/Vinzent03/obsidian-sort-and-permute-lines) 0.9.0.
 
+## Optional chat
+
+Open the speech bubble or press `Ctrl+Shift+J`. Pick Hermes or Grok, type a message and press Enter. **+ Note** attaches a snapshot of the active Markdown buffer, including unsaved edits. **+ Selection** attaches the selected text and its relative path. Remove the attachment with the cross before sending. Replies are plain text. Use **Copy** to paste one where you want it.
+
+Set the variables for the process that starts BloodVault. Keep keys outside the vault.
+
+- **Hermes** uses the [Hermes API server](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/user-guide/features/api-server.md). Enable the server on loopback and set `BLOODVAULT_HERMES_KEY` to its `API_SERVER_KEY`. The default port is 8642. Change it with `BLOODVAULT_HERMES_PORT`. The agent can use its own tools, access files and forward data to its model provider. Check its permissions before sending untrusted text.
+- **Grok** uses the [xAI Responses API](https://docs.x.ai/developers/rest-api-reference/inference/responses) with `XAI_API_KEY` and `store: false`. Set `BLOODVAULT_GROK_MODEL` to override `grok-4.7`. API usage may incur charges. Grok Bot conversations and subscriptions do not carry over.
+
+Each send includes that provider's previous messages and attachments. BloodVault keeps the two conversations in memory until you switch vaults or quit. **New chat** clears the selected conversation locally. **Stop waiting** discards the reply. It cannot undo a request or stop work already running on the server.
+
+Attachments are limited to 32 KiB each. A chat holds up to 40 replies and each request can contain up to 128 KiB of JSON.
+
 ## Keys
 
 | Key | Action |
@@ -151,6 +164,7 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 | `Ctrl+D`, `Ctrl+Shift+D` | Today, month calendar |
 | `Ctrl+Shift+I` | Insert a template |
 | `Ctrl+Shift+L` | Tasks of the vault |
+| `Ctrl+Shift+J` | Show or hide chat |
 | `Ctrl+G` | Graph of the vault |
 | `Ctrl+Shift+N` | New folder |
 | `Ctrl+N`, `F2` | New note, rename or move note |
@@ -174,7 +188,7 @@ The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and 
 
 ## Build
 
-You need Blood 0.0.25, and Clang and LLD 22 for the UI package, the plugin engine and the native file creation time helper.
+You need Blood 0.0.25, and Clang and LLD 22 for the UI package, the plugin engine and the native file creation time helper. Chat uses WinHTTP on Windows and libcurl on macOS and Linux. On Ubuntu, install `libcurl4-openssl-dev` to build.
 
 ```sh
 blood build -o dist/bloodvault.exe
@@ -229,7 +243,7 @@ Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0
 
 Every path goes through one function that refuses `..`, absolute paths, drive letters, alternate streams and device names. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault only makes network requests when you send a message in [optional chat](#optional-chat). Outside the vault it writes the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 
