@@ -75,7 +75,8 @@ Saving writes to a temporary file and swaps it in. If another program changed th
 
 | Key | Action |
 | :--- | :--- |
-| `Ctrl+K`, `Ctrl+P` | Search or jump to a note |
+| `Ctrl+K` | Search or jump to a note |
+| `Ctrl+P` | Run a plugin command |
 | `Ctrl+E` | Switch between reading and editing |
 | `Ctrl+D` | Note of today |
 | `Ctrl+Shift+T` | Insert a template |
@@ -149,12 +150,12 @@ What the numbers mean:
 
 Every path goes through one function that refuses `..`, absolute paths, drive letters, alternate streams and device names. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder and the tabs open in each one, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault makes no network requests of its own. Outside the vault it writes the path of the last folder and the tabs open in each one, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
-## Limits of 0.5
+## Limits
 
-- Not here yet: plugins, sync, embedded notes, canvas files, block references and diagrams other than flowcharts.
-- Obsidian plugins are JavaScript and do not run here. There is no browser inside.
+- Not here yet: sync, embedded notes, canvas files, block references and diagrams other than flowcharts.
+- Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
 - Code blocks have no syntax colors.
 - Folders cannot be created, renamed or deleted from the app, except that a new note can name a folder that does not exist yet.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
@@ -165,4 +166,4 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The plugin engine is QuickJS-ng, also MIT, kept in [vendor/quickjs](vendor/quickjs) with its license.
