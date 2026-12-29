@@ -685,3 +685,34 @@ test "the palette runs Dataview without creating a note, including failed querie
         assert s.new_name() is .None
     }
 }
+
+test "folder changes refuse escapes and collisions, retarget tabs and keep files in trash" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        for bad in ["../out","C:/out",".obsidian","inside/.trash","CON"] {
+            assert vault.disk.change_folder(root, "", bad, false).is_some()
+        }
+        send(mut s, .FolderEdit(""))
+        send(mut s, .FolderName("Field/Photos"))
+        send(mut s, .FolderOk)
+        assert s.ix.folders.contains("Field/Photos")
+        send(mut s, .Open { path: "work/Plan.md", fresh: true, line: .None })
+        send(mut s, .FolderEdit("work"))
+        send(mut s, .FolderName("Field"))
+        send(mut s, .FolderOk)
+        assert on(s) == "work/Plan.md"
+        send(mut s, .FolderName("Books"))
+        send(mut s, .FolderOk)
+        assert on(s) == "Books/Plan.md"
+        let before = get(root, "Books/Plan.md")?
+        send(mut s, .FolderEdit("Books"))
+        send(mut s, .FolderTrash)
+        assert get(root, "Books/Plan.md")? == before
+        send(mut s, .Answer(.Delete))
+        assert get(root, ".trash/Books/Plan.md")? == before
+        assert s.tab_of("Books/Plan.md") is .None
+    }
+}

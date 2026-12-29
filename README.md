@@ -108,6 +108,12 @@ Mermaid flowcharts:
 
 `graph` and `flowchart` in the four directions, the common node shapes, solid, dotted and thick lines, and text on them. A flowchart with `subgraph`, and any other kind of diagram, stays on screen as code.
 
+## Folders and note embeds
+
+Use `Ctrl+Shift+N` or the New folder command to create a folder. Right-click a folder in the sidebar to rename, move or delete it. Deletion asks for confirmation and moves the entire folder to `.trash`. Moving folders updates open tabs. Paths written inside notes are left alone.
+
+Put `![[Note]]` on its own line to show the saved note. The title opens the source. Task boxes belong to that source. Only one level expands, so a reference back to the first note stays a link.
+
 ## Graph and pictures
 
 `Ctrl+G` draws the whole vault as a graph: one point for each note, one line for each link. Drag to move, use the wheel to zoom and click a point to open its note.
@@ -134,7 +140,7 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 
 | Key | Action |
 | :--- | :--- |
-| `Ctrl+O`, `Ctrl+K` | Open or search a note |
+| `Ctrl+O`, `Ctrl+K` | Find a note or run a Dataview query |
 | `Ctrl+P` | Commands of the app and of your plugins |
 | `Ctrl+T`, `Ctrl+Shift+T` | Open in a new tab, reopen the closed one |
 | `Ctrl+Tab`, `Ctrl+1` to `Ctrl+9`, `Ctrl+W` | Next tab, pick a tab (9 is the last), close it |
@@ -142,10 +148,11 @@ So far the one tried with its real released code is [Sort and Permute lines](htt
 | `Ctrl+L` | Tick or untick a task |
 | `Ctrl+F`, `F3`, `Shift+F3` | Find in note, next, previous |
 | `Ctrl+H` | Find and replace |
-| `Ctrl+D` | Note of today |
+| `Ctrl+D`, `Ctrl+Shift+D` | Today, month calendar |
 | `Ctrl+Shift+I` | Insert a template |
 | `Ctrl+Shift+L` | Tasks of the vault |
 | `Ctrl+G` | Graph of the vault |
+| `Ctrl+Shift+N` | New folder |
 | `Ctrl+N`, `F2` | New note, rename or move note |
 | `Ctrl+S` | Save |
 | `Alt+Left`, `Alt+Right` | Back, forward |
@@ -220,10 +227,9 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 ## Limits
 
-- Not here yet: sync, embedded notes, canvas files, block references and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
+- Not here yet: sync, canvas files, block references and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
 - Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
 - Formulas cover the everyday part of TeX, not all of it.
-- Folders cannot be created, renamed or deleted from the app, except that a new note can name a folder that does not exist yet.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
 - Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
 - The graph draws up to a few thousand links one by one. In a larger vault it draws a sample of them, and all the links of the point under the pointer.
