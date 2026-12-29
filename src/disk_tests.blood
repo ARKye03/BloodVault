@@ -7,7 +7,7 @@ priv fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys
 }
 
 test "load indexes notes and skips everything else" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Birth } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
