@@ -53,7 +53,7 @@ LIMIT 10
 ![A query typed directly in the palette](docs/palette.png)
 
 - `LIST`, `TABLE` and `TASK` read the saved index. Sources include nested tags, quoted folders, links to `[[Note]]`, `outgoing([[Note]])`, parentheses, `and`, `or` and `-`.
-- Use simple frontmatter, `key:: value` or `[key:: value]`, comparisons, `contains`, ISO dates and `date(today)`. Task rows expose `text`, `line` and `completed`.
+- Use flat frontmatter, `key:: value` or `[key:: value]`, comparisons, `contains`, ISO dates and `date(today)`. Task rows expose `text`, `line` and `completed`.
 - Supported file fields include `name`, `link`, `path`, `folder`, `ext`, `size`, `day`, `ctime`, `cday`, `mtime`, `mday`, `tags`, `etags`, `aliases`, `inlinks` and `outlinks`.
 - This is a subset of [Dataview](https://blacksmithgu.github.io/obsidian-dataview/queries/query-types/). Use clauses in the order above. Unsupported query syntax leaves the block visible with an explanation. DataviewJS stays code.
 
@@ -174,7 +174,7 @@ The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and 
 
 ## Build
 
-You need Blood 0.0.25, and Clang and LLD 22 for the C parts: its UI package and the plugin engine.
+You need Blood 0.0.25, and Clang and LLD 22 for the UI package, the plugin engine and the native file creation time helper.
 
 ```sh
 blood build -o dist/bloodvault.exe
@@ -187,37 +187,43 @@ A program built that way needs the Visual C++ runtime on the PC that runs it. Th
 
 ## Measurements
 
-BloodVault 0.1.0 and Obsidian 1.16.2 on the same 5,000 generated notes (10 MB). Ryzen 5 5600G with its integrated graphics, 16 GB, Windows 11 Pro 26200, Blood 0.0.25, December 28, 2026.
+BloodVault 0.7.0 and Obsidian 1.16.2 on 5,000 generated notes (10 MB). Ryzen 5 5600G, integrated graphics, 16 GB, Windows 11 build 26200, Blood 0.0.25, December 29, 2026. These are local measurements on a shared desktop.
 
 | | BloodVault | Obsidian |
 | :--- | ---: | ---: |
-| Size on disk | 2.9 MB | 406.4 MB |
-| Start to first window, median of 5 | 116 ms | 744 ms |
-| Start to the vault on screen, median of 5 | 294 ms | 1,106 ms |
-| First index of 5,000 notes, median of 5 | 101 ms | 5,181 ms |
-| Text search, median of 5 queries | 2.0 ms | 43.2 ms |
-| Memory at rest, sum of working sets | 156 MB | 567 MB |
-| Private memory at rest | 193 MB | 460 MB |
+| Size on disk | 5.7 MB | 406.4 MB |
+| First window, median of 5 | 254.8 ms | 1,143.1 ms |
+| Vault on screen, median of 5 | 664.9 ms | 1,537.5 ms |
+| First index, median of 5 | 89.7 ms | 6,286.8 ms |
+| Text search, median of 5 queries | 1.7 ms | 23.0 ms |
+| Working set at rest, median of 3 | 219.8 MB | 572.6 MB |
+| Private memory at rest, median of 3 | 241.6 MB | 458.3 MB |
+| Idle CPU, median of 3 (% of one core) | 90.62% | 1.95% |
 | Processes | 1 | 4 |
 
-Those are the figures of 0.1.0. The program has grown since: with the plugin engine the file is now 5.5 MB.
+[Raw measurements](bench/results-0.7.0-2026-12-29.jsonl). Each app got one warm-up launch. Indexing was measured separately with a fresh Obsidian profile. Obsidian indexes more kinds of data and keeps a cache. Size on disk counts its installed folder, excluding the separate profile update. Memory sums the app's processes after 15 seconds. MB are decimal.
 
-[Every sample](bench/results-0.1.0-2026-12-28.jsonl). To repeat it, close Obsidian, `pip install psutil pillow`, build, and run:
+All five searches returned matching note counts. BloodVault times the search function. Obsidian times its search pane through completion, including collecting matches inside each note. These timings cover different amounts of work.
+
+### Dataview on the same fixture
+
+Each row shows the median of five in-process evaluations on BloodVault's loaded index. Times include parsing and building result rows and exclude drawing. Obsidian ran without community plugins, so these are single-app timings.
+
+| Query | Rows | Median |
+| :--- | ---: | ---: |
+| `LIST FROM #garden` | 637 | 0.59 ms |
+| `TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30` | 30 | 3.57 ms |
+| `TASK WHERE !completed` | 10,211 | 11.36 ms |
+
+[Dataview samples](bench/dataview-0.7.0.jsonl). To repeat the runs, close both apps, install `psutil` and `pillow` and build the executable. The comparison opens both apps on Windows. Leave the mouse and keyboard alone until it finishes.
 
 ```sh
+python bench/generate_vault.py
+dist/bloodvault.exe --bench bench/vault "dv:LIST FROM #garden" "dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30" "dv:TASK WHERE !completed"
 python bench/bench.py --out bench/results.jsonl
 ```
 
-What the numbers mean:
-
-- The [generator](bench/generate_vault.py) writes the same bytes every time. Both apps returned the same number of notes for each query.
-- Obsidian ran with an empty profile and no plugins. Your vaults and settings are not touched.
-- Starts are warm: one unrecorded start came first, so files were in the system cache and Obsidian had its own index saved. Its first index, without that cache, is the separate row.
-- Obsidian indexes more than BloodVault does, such as headings and blocks, and it keeps the result for the next start. BloodVault reads everything again each time.
-- The search row compares BloodVault's search function with Obsidian's search pane, from setting the query until the pane reports that it finished. Obsidian also collects every match inside each note. BloodVault's figure leaves out drawing the frame.
-- BloodVault's search figure is from [12 later runs](bench/results-0.1.0-search-2026-12-28.jsonl) of the released code. The full run gave 1.8 ms, before a last change that picks a more useful line for each result.
-- BloodVault keeps the text of every note in memory, plus a case-folded copy for searching.
-- Radeon Anti-Lag was off. With it on, the AMD driver (31.0.21925.1001) keeps a thread of its own busy and any Direct3D 12 window made with Blood's `ui` uses a full core at rest. Turning Anti-Lag off in the AMD settings brings that to zero. Obsidian does not show this.
+Idle CPU was high on this PC. In [a separate check](bench/idle-0.7.0.json), one five-second sample per build after seven seconds of settling gave 91.2% of one core for 0.6.0, 35.6% for 0.7.0 and 0% for 0.7.0 with software rendering (`BLOOD_UI_FORCE_WARP=1`). The cause of the variation is unconfirmed.
 
 ## What stays inside the folder
 
