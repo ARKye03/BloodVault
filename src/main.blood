@@ -8,7 +8,7 @@ priv const USAGE: str = "usage: bloodvault [FOLDER]\n       bloodvault --bench F
 priv enum Win { Main }
 
 /// A closed pipe is the reader's choice, not a failure of ours.
-priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => {} } }
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return } }
 priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
 priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
@@ -107,9 +107,13 @@ priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Cl
     for q in queries {
         for _ in 0..5 {
             let t = std.time.Timer.start()
-            let found = vault.search.run(got.index, q)
+            let count = if q.starts_with("dv:") {
+                let result = vault.dql.run(got.index, q[3..q.len()].clone(), "", got.skipped.len())
+                if !result.error.is_empty() { complain(result.error); return 2 }
+                result.rows.len()
+            } else { vault.search.run(got.index, q).total }
             let took = t.elapsed_ns()
-            say("{\"query\":\"$q\",\"matches\":${found.total},\"ms\":${took.to_f64() / 1.0e6}}\n")
+            say("{\"query\":\"$q\",\"matches\":$count,\"ms\":${took.to_f64() / 1.0e6}}\n")
         }
     }
     0

@@ -1,0 +1,39 @@
+namespace vault.dql.tests
+
+priv fn sample() -> vault.index.Index {
+    vault.index.build([
+        vault.index.Note.new("Work/April.md", "---\ntags: [work/api]\nscore: 12\n---\nowner:: Jo\n[[Hub]]\n- [ ] Ship [due:: 2026-04-03]\n- [x] Review"),
+        vault.index.Note.new("Work/May.md", "#work\nscore:: 2\nowner:: Jo\n- [ ] Wait"),
+        vault.index.Note.new("Hub.md", "[[May]]")], [])
+}
+
+test "Dataview filters before sorting and limiting, with nested sources and fields" {
+    let ix = sample()
+    let q = vault.dql.run(ix, "TABLE owner AS Person, score FROM #work and (\"Work\" or #other) WHERE score >= 2 and contains(owner, \"J\") SORT score DESC LIMIT 1")
+    assert q.error == ""
+    assert q.headings == ["File","Person","score"]
+    assert q.rows.len() == 1
+    assert q.rows[0].cells == ["April","Jo","12"]
+    assert vault.dql.run(ix, "LIST FROM [[Hub]] OR outgoing([[Hub]])").rows.len() == 2
+    assert vault.dql.run(ix, "LIST FROM -#work WHERE file.name = \"Hub\"").rows.len() == 1
+    assert vault.dql.run(ix, "LIST WHERE contains(file.tags, \"#work\")").rows.len() == 2
+}
+
+test "Dataview task rows retain the source text and line" {
+    let ix = sample()
+    let q = vault.dql.run(ix, "TASK FROM #work WHERE !completed AND due AND due < date(today)", "2026-04-04")
+    assert q.rows.len() == 1
+    let r = q.rows[0]
+    assert r.line == 6
+    assert vault.tasks.box_at(ix.notes[r.id.to_u64()].text, r.line, r.task) is .Some(_)
+}
+
+test "unsupported queries never return partial data" {
+    let ix = sample()
+    for bad in ["LIST GROUP BY file.path","LIST FROM #work OR", "TABLE file.unknown", "TASK WHERE foo(text)", "LIST LIMIT 2 SORT score", "LIST FROM (", "LIST WHERE due = date(nope)"] {
+        let q = vault.dql.run(ix, bad)
+        assert !q.error.is_empty()
+        assert q.rows.is_empty()
+    }
+    assert vault.dql.run(ix, "LIST", "", 1).rows.is_empty()
+}
