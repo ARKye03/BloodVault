@@ -1,0 +1,77 @@
+namespace vault.chat.tests
+
+priv const HERMES: str = "{\"choices\":[{\"message\":{\"content\":\"una respuesta\"}}]}"
+priv const GROK: str = "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"uno\"},{\"type\":\"output_text\",\"text\":\" dos\"}]}]}"
+
+test "only an explicit submission enters the queue" {
+    let p = vault.chat.Panel.new()
+    p.active.draft = "hello"
+    p.submit()
+    assert !p.waiting
+    p.open = true
+    p.active.draft = "  "
+    p.submit()
+    assert !p.waiting
+    p.active.draft = "say \"hi\""
+    p.attach("Draft.md", "sample\nnote")
+    p.submit()
+    assert p.waiting
+    p.choose(true)
+    assert !p.grok
+    let body = p.payload("hermes-agent")
+    assert body.contains("\"messages\"") && body.contains("sample\\nnote") && body.contains("\\\"hi\\\"")
+    p.finish(200, HERMES)
+    assert !p.waiting && p.active.draft.is_empty() && p.active.label.is_empty()
+    assert p.active.history.len() == 2 && p.active.history[1].content == "una respuesta"
+    assert p.payload("hermes-agent").contains("sample\\nnote")
+    p.choose(true)
+    let separate = p.payload("test")
+    assert !separate.contains("sample") && separate.contains("\"store\":false") && separate.contains("\"input\"")
+    p.active.draft = "hola"
+    p.submit()
+    p.finish(200, GROK)
+    assert p.active.history[1].content == "uno dos"
+    p.choose(false)
+    assert !p.payload("test").contains("uno dos")
+}
+
+test "errors preserve the draft and never display raw response bodies" {
+    let p = vault.chat.Panel.new()
+    p.open = true
+    p.active.draft = "keep"
+    p.attach("Plan.md", "selected")
+    for code in [401i32, 429i32, -1i32, 200i32] {
+        p.submit()
+        p.finish(code, "unexpected server text")
+        assert !p.waiting && p.active.history.is_empty()
+        assert !p.active.error.is_empty() && !p.active.error.contains("unexpected")
+        assert p.active.attachment == "selected" && p.active.draft == "keep"
+    }
+    p.submit()
+    p.stop()
+    p.finish(200, HERMES)
+    assert p.active.history.is_empty() && !p.waiting
+}
+
+test "attachment size, scrolling and switching vaults" {
+    let p = vault.chat.Panel.new()
+    p.open = true
+    p.attach("Huge.md", "x".repeat(32769))
+    assert p.active.attachment.is_empty() && !p.active.error.is_empty()
+    p.active.draft = "¿Qué tal? ".repeat(100)
+    p.submit()
+    p.finish(200, HERMES)
+    provide { vault.page.Metrics.Grid } {
+        assert p.active.layout(260.0, 120.0)
+        assert p.active.y > 0.0 && p.active.y + 120.0 == p.active.height()
+        assert !p.active.layout(260.0, 120.0)
+    }
+    p.choose(true)
+    p.active.draft = "pending"
+    p.submit()
+    p.reset()
+    p.finish(200, GROK)
+    assert !p.waiting && !p.open && p.active.history.is_empty()
+    p.choose(true)
+    assert p.active.history.is_empty() && p.active.draft.is_empty()
+}

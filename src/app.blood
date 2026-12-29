@@ -33,7 +33,7 @@ pub enum Mode { Read, Write, Split }
 pub enum Side { Files, Tags }
 
 @derive(Copy, Eq, Show)
-pub enum Area { Tree, Edit, Read, Backs, Tasks }
+pub enum Area { Tree, Edit, Read, Backs, Tasks, Chat }
 
 @derive(Eq, Show)
 pub enum Op {
@@ -81,6 +81,15 @@ pub enum Msg {
     Save
     ToggleSide
     ToggleInfo
+    ToggleChat
+    ChatProvider { grok: bool }
+    ChatDraft { text: str }
+    ChatAttach { selection: bool }
+    ChatDetach
+    ChatSend
+    ChatStop
+    ChatNew
+    ChatCopy { at: u64 }
     ShowSide { side: Side }
     Fold { path: str }
     Filter { tag: str }
@@ -304,6 +313,7 @@ pub struct State {
     pub side: Side = .Files
     pub side_open: bool = true
     pub info_open: bool = true
+    pub chat: vault.chat.Panel = vault.chat.Panel.new()
     pub opened: std.Set<str> = std.Set.new()
     pub filter: Option<str> = .None
     pub tree: Vec<Node> = []
@@ -379,8 +389,8 @@ pub fn State.new() -> State { State {} }
 pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, pub read: f32, pub h: f32 }
 
 pub fn State.panes(s: State) -> Panes {
-    let side = if s.side_open { SIDE_W } else { 0.0 }
-    let info = if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None { INFO_W } else { 0.0 }
+    let side = if s.side_open && (!s.chat.open || s.w >= 1060.0) { SIDE_W } else { 0.0 }
+    let info = if s.chat.open { std.num.max(320.0, std.num.min(376.0, s.w - 400.0)) } else if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None { INFO_W } else { 0.0 }
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
     let find: f32 = match s.find { .Some(f) => if f.swap is .Some(_) { FIND_H * 2.0 } else { FIND_H }, .None => 0.0 }
@@ -394,7 +404,7 @@ pub fn State.panes(s: State) -> Panes {
 
 /// Width and height of the pane the graph fills.
 pub fn State.graph_size(s: State) -> (f32, f32) {
-    (std.num.max(s.w - (if s.side_open { SIDE_W } else { 0.0 }), 160.0), std.num.max(s.h - TABS_H - STATUS_H, 60.0))
+    (s.panes().body, std.num.max(s.h - TABS_H - STATUS_H, 60.0))
 }
 
 /// Moves the layout on by one step. Returns whether there is a new frame to draw.
@@ -656,6 +666,7 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.drop_pictures()
     s.say(if s.skipped > 0 { "${s.skipped} files could not be read" } else { "" }, true)
     if same { return }
+    s.chat.reset()
     s.root = root.clone()
     s.tabs.clear()
     s.places.clear()
@@ -801,7 +812,10 @@ pub fn State.dirty_tabs(s: State) -> u64 {
     n
 }
 
+pub fn State.chat_h(s: State) -> f32 { std.num.max(80.0, s.h - STATUS_H - 176.0) }
+
 /// Keys of the fields the app focuses, as `vault.view` nests them.
+priv fn chat_id() -> ui.Id { ui.key("root").child("frame").child("main").child("chat").child("compose").child("message") }
 priv fn center_id() -> ui.Id { ui.key("root").child("frame").child("main").child("center") }
 priv fn editor_id() -> ui.Id { center_id().child("panes").child("editor") }
 priv fn find_id() -> ui.Id { center_id().child("find").child("text") }
@@ -1112,6 +1126,7 @@ priv fn State.scroll(mut s: State, area: Area, by: f32) {
     let p = s.panes()
     match area {
         .Tree => s.tree_y = clamp(s.tree_y + by, s.tree_len().to_f32() * TREE_H + 12.0 - s.tree_view_h())
+        .Chat => s.chat.active.y = clamp(s.chat.active.y + by, s.chat.active.height() - s.chat_h())
         .Backs => s.backs_y = clamp(s.backs_y + by, s.backs.len().to_f32() * BACK_H + 12.0 - s.backs_view_h())
         .Tasks => {
             let view = s.tasks_view_h()
@@ -1263,8 +1278,36 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let i = s.active
             if s.tabs[i].dirty { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) }
         }
-        .ToggleSide => s.side_open = !s.side_open
-        .ToggleInfo => s.info_open = !s.info_open
+        .ToggleSide => if s.chat.open && s.w < 1060.0 {
+            s.chat.open = false
+            s.side_open = true
+        } else { s.side_open = !s.side_open }
+        .ToggleInfo => {
+            if s.chat.open { s.chat.open = false; s.info_open = true } else { s.info_open = !s.info_open }
+        }
+        .ToggleChat => if s.dialog is .None && s.palette is .None && !s.root.is_empty() {
+            s.chat.open = !s.chat.open
+            if s.chat.open { s.grab = false; cmds.focus(chat_id()) } else { s.focus_editor(mut cmds) }
+        }
+        .ChatProvider(grok) => { s.chat.choose(grok); cmds.focus(chat_id()) }
+        .ChatDraft(text) => if s.chat.open && !s.chat.waiting { s.chat.active.draft = text; s.chat.active.error = "" }
+        .ChatAttach(selection) => if !s.tabs.is_empty() && !s.chat.waiting {
+            let i = s.active
+            let path = s.active_path()
+            if selection {
+                let text = if s.tabs[i].mode != .Read && s.tabs[i].buf.has_selection() { s.tabs[i].buf.selected() } else { s.picked_text() }
+                s.chat.attach("Selection from $path", text)
+                if text.is_empty() { s.chat.active.error = "Select some text in the note first." }
+            } else { s.chat.attach(path, s.tabs[i].buf.text) }
+            cmds.focus(chat_id())
+        }
+        .ChatDetach => { s.chat.attach("", ""); cmds.focus(chat_id()) }
+        .ChatSend => s.chat.submit()
+        .ChatStop => { s.chat.stop(); cmds.focus(chat_id()) }
+        .ChatNew => { s.chat.clear(); cmds.focus(chat_id()) }
+        .ChatCopy(at) => if at < s.chat.active.history.len() && at % 2 == 1 {
+            s.jobs.push(.Copy(s.chat.active.history[at].content.clone()))
+        }
         .ShowSide(side) => { s.side = side; s.filter = .None; s.tree_y = 0.0 }
         .Fold(path) => {
             if !s.opened.remove(path) { let _ = s.opened.insert(path) }
@@ -1467,6 +1510,7 @@ priv fn State.sync_graph(mut s: State) -> bool {
 priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
     let (total, view): (f32, f32) = match area {
         .Tree => (s.tree_len().to_f32() * TREE_H, s.tree_view_h())
+        .Chat => (s.chat.active.height(), s.chat_h())
         .Backs => (s.backs.len().to_f32() * BACK_H, s.backs_view_h())
         .Tasks => (if s.tasks is .Some(b) { b.rows.len().to_f32() * TASK_H } else { return }, s.tasks_view_h())
         .Edit => if s.tabs.is_empty() { return } else { (s.tabs[s.active].edit_h(), s.panes().h) }
@@ -1474,6 +1518,7 @@ priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
     }
     let now: f32 = match area {
         .Tree => s.tree_y
+        .Chat => s.chat.active.y
         .Backs => s.backs_y
         .Tasks => if s.tasks is .Some(b) { b.y } else { return }
         .Edit => s.tabs[s.active].edit_y
@@ -1518,6 +1563,7 @@ priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
         ("today", "Open today's note", "Ctrl+D"),
         ("tasks", "Show the tasks of the vault", "Ctrl+Shift+L"),
         ("graph", "Show the graph", "Ctrl+G"),
+        ("chat", "Show or hide chat with Hermes or Grok", "Ctrl+Shift+J"),
     ]
     if !s.tabs.is_empty() {
         out.push(("mode", "Switch between reading and editing", "Ctrl+E"))
@@ -1550,6 +1596,7 @@ priv fn command_msg(id: str) -> Msg {
         "today" => .Today
         "tasks" => .ToggleTasks
         "graph" => .ToggleGraph
+        "chat" => .ToggleChat
         "mode" => .ToggleMode
         "split" => .SetMode(.Split)
         "task" => .ToggleTask
@@ -1981,6 +2028,11 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     s.scroll(.Tree, 0.0)
     s.scroll(.Backs, 0.0)
     let changed = ix != s.tree_key.ix || folds != s.tree_key.folds || tag != s.tree_key.name || path != s.backs_key.name || tree_y != s.tree_y || backs_y != s.backs_y
+    if s.chat.open {
+        let width = s.panes().info - 54.0
+        let h = s.chat_h()
+        if s.chat.active.layout(width, h) { changed = true }
+    }
     if s.sync_graph() { changed = true }
     if s.sync_tasks() { changed = true }
     if s.tabs.is_empty() { return changed }
