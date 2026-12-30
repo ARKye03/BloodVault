@@ -106,7 +106,14 @@ pub fn pictures(files: Vec<str>, query: str) -> Vec<Pick> {
     let out: Vec<Pick> = []
     for r in best {
         let name = vault.path.file_name(files[r.at])
-        out.push(Pick { folder: vault.path.folder(files[r.at]), link: name.clone(), name: move name })
+        let link = name.clone()
+        for file in files {
+            if file != files[r.at] && std.text.eq_ignore_ascii_case(vault.path.file_name(file), name) {
+                link = "/${files[r.at]}"
+                break
+            }
+        }
+        out.push(Pick { folder: vault.path.folder(files[r.at]), link: move link, name: move name })
     }
     out
 }
