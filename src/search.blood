@@ -177,16 +177,19 @@ pub fn find_in_line(line: str, term: str) -> Option<(u64, u64)> {
     if term.is_empty() { return .None }
     let folded = vault.scan.fold(line)
     let at = folded.find(term) catch { NotFound {} => return .None }
-    if folded.len() == line.len() { return .Some((at, at + term.len())) }
+    if std.bytes.find_non_ascii(line, 0, line.len()) == line.len() { return .Some((at, at + term.len())) }
     // Folding changed lengths: walk both until each end lines up.
     let start: Option<u64> = .None
     let seen: u64 = 0
     let i: u64 = 0
     while i < line.len() {
-        if seen >= at && start is .None { start = .Some(i) }
-        if seen >= at + term.len() { return .Some((start ?? i, i)) }
         let d = std.text.decode_char(line, i)
-        seen += vault.scan.fold(line[i..i + d.len].clone()).len()
+        let width = vault.scan.fold(line[i..i + d.len].clone()).len()
+        if width > 0 {
+            if seen >= at + term.len() { return .Some((start ?? i, i)) }
+            if seen >= at && start is .None { start = .Some(i) }
+            seen += width
+        }
         i += d.len
     }
     if start is .Some(s) { .Some((s, line.len())) } else { .None }

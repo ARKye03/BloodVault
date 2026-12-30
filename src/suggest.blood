@@ -50,7 +50,7 @@ priv fn note_pick(ix: vault.index.Index, i: u64, from: u32) -> Pick {
     let name: str = ix.notes[i].name.clone()
     let path: str = ix.notes[i].path.clone()
     // The bare name when it leads back to this note, the whole path when another would win.
-    let link: str = if ix.resolve(name, from) == .Some(i.to_u32()) { name.clone() } else { path[0..path.len() - 3].clone() }
+    let link: str = if ix.resolve(name, from) == .Some(i.to_u32()) { name.clone() } else { vault.path.without_extension(path) }
     Pick { folder: vault.path.folder(path), name: move name, link: move link }
 }
 

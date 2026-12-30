@@ -344,7 +344,7 @@ priv fn Plan.eval(p: Plan, ix: vault.index.Index, fields: Vec<vault.scan.Field>,
         "string" => return val(s)
         "literal" => return if s == "null" { Value { missing: true } } else { val(s) }
         "field" => return field(ix, fields, r, s)
-        "folder" => return flag(s.is_empty() || note.path.starts_with("$s/") || note.path == s || note.path == "$s.md")
+        "folder" => return flag(s.is_empty() || note.path.starts_with("$s/") || note.path == s || vault.path.without_extension(note.path) == s)
         "tag" => {
             for t in note.tags {
                 let low = std.text.ascii_lower_str(t)
