@@ -541,15 +541,24 @@ pub fn View.has_selected(v: View, n: Node, i: u32) -> bool {
 /// Removes every selected node from the board, returning whether any went.
 pub fn Board.delete_selected(mut b: Board, v: View) -> bool {
     let keep: Vec<Node> = Vec.with_capacity(b.nodes.len())
-    let removed = false
+    let removed: Map<str, bool> = []
     let i: u64 = 0
     let nodes: Vec<Node> = std.mem.replace(mut b.nodes, [])
     for n in move nodes {
-        if v.is_selected(i.to_u32()) { removed = true } else { keep.push(move n) }
+        if v.is_selected(i.to_u32()) { removed.insert(n.id.clone(), true) } else { keep.push(move n) }
         i += 1
     }
+    let changed = keep.len() != i
     b.nodes = move keep
-    removed
+    if changed {
+        let edges = std.mem.replace(mut b.edges, [])
+        for edge in move edges {
+            if removed.lookup(edge.from_node).is_none() && removed.lookup(edge.to_node).is_none() {
+                b.edges.push(move edge)
+            }
+        }
+    }
+    changed
 }
 
 /// Wheel motion scrolls the world, preserving the current scale.
