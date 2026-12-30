@@ -1483,3 +1483,250 @@ test "undo after canvas reload never writes an earlier version" {
         assert get(root, "Board.canvas")? == external
     }
 }
+
+test "reloading a note invalidates a suggestion at the same caret" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "")?
+        put(root, "Plan.md", "")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("[[Pla")))
+        send(mut s, .Save)
+        put(root, "Home.md", "[[Buget aprobat]] azi")?
+        send(mut s, .Refresh)
+        assert s.suggest.is_none()
+        assert s.tabs[s.active].buf.text == "[[Buget aprobat]] azi"
+        send(mut s, .SuggestPick(0))
+        send(mut s, .Save)
+        assert get(root, "Home.md")? == "[[Buget aprobat]] azi"
+    }
+}
+
+test "a deleted file still open in a tab reserves its path" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "first")?
+        put(root, "B.md", "second")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Open { path: "B.md", fresh: true, line: .None })
+        std.sys.Fs.remove("$root/Home.md")?
+        send(mut s, .Refresh)
+        send(mut s, .Rename)
+        send(mut s, .Name("Home"))
+        send(mut s, .NameOk)
+        assert s.dialog is .Name { from: _, text: _, error } && !error.is_empty()
+        assert on(s) == "B.md" && get(root, "B.md")? == "second"
+        assert !std.sys.Fs.exists("$root/Home.md")?
+        send(mut s, .Escape)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("draft ")))
+        send(mut s, .Save)
+        assert get(root, "B.md")? == "draft second"
+    }
+}
+
+test "Enter preserves a one-letter reference link in a list" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "- [A] \n\n[A]: B.md")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .SetMode(.Write))
+        s.tabs[s.active].buf.place(6, false)
+        send(mut s, .Edit(.Newline))
+        send(mut s, .Save)
+        assert get(root, "Home.md")? == "- [A] \n- \n\n[A]: B.md"
+    }
+}
+
+test "an embedded task belongs to the exact accented section" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "![[B#Față]]")?
+        put(root, "B.md", "# Fata\n- [ ] verifică\n# Față\n- [ ] verifică\n")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        assert s.tabs[0].page.targets.len() == 2
+        send(mut s, .Link { at: 1, fresh: false })
+        assert get(root, "B.md")? == "# Fata\n- [ ] verifică\n# Față\n- [x] verifică\n"
+    }
+}
+
+test "a composed link opens the decomposed file without creating a duplicate" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "[[Șantier]]")?
+        put(root, "Șantier.md", "Target")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        assert s.ix.len() == 2
+        send(mut s, .Link { at: 0, fresh: false })
+        assert get(root, "Șantier.md")? == "Target"
+        assert s.ix.len() == 2
+        assert on(s) == "Șantier.md"
+    }
+}
+
+test "a root folder move leaves explicit relative links alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "work/A.md", "[plan](./sub/B.md)")?
+        put(root, "work/sub/B.md", "local")?
+        put(root, "sub/B.md", "root")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .FolderEdit("sub"))
+        send(mut s, .FolderName("archive"))
+        send(mut s, .FolderOk)
+        assert get(root, "archive/B.md")? == "root"
+        assert get(root, "work/A.md")? == "[plan](./sub/B.md)"
+    }
+}
+
+test "opening a missing relative link creates the note beside its source" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "work/A.md", "[plan](./B.md)")?
+        put(root, "B.md", "outside")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Open { path: "work/A.md", fresh: false, line: .None })
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "work/B.md"
+        assert get(root, "work/B.md")? == "" && get(root, "B.md")? == "outside"
+    }
+}
+
+test "renaming ignores fenced examples inside quotes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "first")?
+        put(root, "B.md", "> ```md\n> [[Home]]\n> ```\n\n[[Home]]")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Rename)
+        send(mut s, .Name("New"))
+        send(mut s, .NameOk)
+        assert get(root, "B.md")? == "> ```md\n> [[Home]]\n> ```\n\n[[New]]"
+    }
+}
+
+test "renaming updates wikilinks in properties and body" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "first")?
+        put(root, "B.md", "---\nrelated: \"[[Home]]\"\n---\n[[Home]]")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Rename)
+        send(mut s, .Name("New"))
+        send(mut s, .NameOk)
+        assert get(root, "B.md")? == "---\nrelated: \"[[New]]\"\n---\n[[New]]"
+    }
+}
+
+test "selecting a picture distinguishes duplicate names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "")?
+        put(root, "A/plan.png", "a")?
+        put(root, "B/plan.png", "b")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("![[pla")))
+        assert s.suggest is .Some(g) && g.items.len() == 2
+        let chosen = if s.suggest is .Some(g) { g.items[1].folder.clone() } else { "" }
+        assert !chosen.is_empty()
+        send(mut s, .SuggestPick(1))
+        send(mut s, .Save)
+        let link = get(root, "Home.md")?
+        assert link.starts_with("![[") && link.ends_with("]]")
+        let actual = vault.path.find_picture(s.files, "", link[3..link.len() - 2].clone()) ?? ""
+        assert actual == "$chosen/plan.png"
+    }
+}
+
+test "deleting a Canvas node also removes its connections on disk" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},{\"id\":\"b\",\"type\":\"text\",\"text\":\"b\",\"x\":400,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[{\"id\":\"wire\",\"fromNode\":\"a\",\"toNode\":\"b\"}]}")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        let (w, h) = s.graph_size()
+        let (x, y) = s.tabs[s.active].canvas_view.screen(100.0, 50.0, w, h)
+        send(mut s, .CanvasPress { x, y, pan: false, shift: false })
+        send(mut s, .CanvasRelease { x, y })
+        send(mut s, .CanvasDelete)
+        let after = get(root, "Board.canvas")?
+        let left = vault.canvas.parse(after) ?? vault.canvas.Board {}
+        assert left.nodes.len() == 1
+        assert !after.contains("wire")
+        send(mut s, .CanvasUndo)
+        assert get(root, "Board.canvas")?.contains("wire")
+        send(mut s, .CanvasRedo)
+        assert !get(root, "Board.canvas")?.contains("wire")
+    }
+}
+
+test "recovering a long name leaves space for the suffix" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let stem = "a".repeat(225)
+        let file = "$stem.md"
+        put(root, file, "before")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("new ")))
+        send(mut s, .Save)
+        send(mut s, .Commands)
+        send(mut s, .Query("Recover a previous"))
+        send(mut s, .PickHere(false))
+        assert !s.actions.is_empty()
+        let copies = vault.history.list(root, file, vault.history.slot())
+        assert !copies.is_empty() && vault.history.read(root, file, copies[0]) == .Some("before")
+        send(mut s, .PickHere(false))
+        assert on(s) != file && get(root, on(s))? == "before"
+        assert get(root, file)? == "new before"
+    }
+}
