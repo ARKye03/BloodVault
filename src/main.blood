@@ -52,7 +52,7 @@ priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
     sh.window_with(.Main, title, ui.app.WindowSpec {
         theme: if s.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
         kind: .Standard {
-            initial_size: ui.app.Size { w: 1280.0, h: 800.0 }
+            initial_size: ui.app.Size { w: s.w, h: s.h }
             min: .Some(ui.app.Size { w: 720.0, h: 420.0 })
             close: .Ask
         }
@@ -68,6 +68,7 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     // Wake now and then for the memory figure.
     r.set_idle_wait_ms(2000)
     let s = vault.app.State.new()
+    if vault.work.window_size_kept() is .Some((w, h)) { s.w = w; s.h = h }
     s.light = vault.work.light_kept()
     s.mac = !std.os.windows() && !std.os.linux()
     if !root.is_empty() {
@@ -83,6 +84,9 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let session = ""
     let shown: u8 = 0
     let clock = std.time.Timer.start()
+    let (last_w, last_h) = (s.w, s.h)
+    let size_changed_at: u64 = 0
+    let size_pending = false
     while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
         let host = r.window_handle(.Main)
         if host == 0 { continue }
@@ -107,12 +111,32 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
         // Text gets the I-beam and links the hand. A dialog or a list over them takes the arrow.
         let shape: u8 = if s.palette is .Some(_) || !(s.dialog is .None) { vault.app.ARROW } else { s.pointer }
         if shape != shown || shape != vault.app.ARROW {
-            let cursor: ui.PointerCursor = if shape == vault.app.IBEAM { .Text } else if shape == vault.app.HAND { .Pointer } else { .Default }
-            let _ = ui.WindowHost.set_cursor(host, cursor.raw())
+            let custom = false
+            if std.os.linux() { custom = vault.plugins.Js.canvas_cursor(shape.to_i32()) == 0 }
+            if !custom {
+                let cursor: ui.PointerCursor = if shape == vault.app.IBEAM { .Text }
+                    else if shape == vault.app.HAND { .Pointer }
+                    else if shape == vault.app.RESIZE_EW { .ResizeEW }
+                    else if shape == vault.app.RESIZE_NS { .ResizeNS }
+                    else if shape == vault.app.RESIZE_NWSE || shape == vault.app.RESIZE_NESW { .ResizeEW }
+                    else { .Default }
+                let _ = ui.WindowHost.set_cursor(host, cursor.raw())
+            }
             shown = shape
         }
         // While the graph is settling, every frame moves it on.
         if s.animate() { dirty = true }
+        // Wait until resizing settles before writing, and flush on exit below.
+        if s.w >= 720.0 && s.h >= 420.0 && (s.w != last_w || s.h != last_h) {
+            last_w = s.w
+            last_h = s.h
+            size_changed_at = clock.elapsed_ns() / 1000000
+            size_pending = true
+        }
+        if size_pending && clock.elapsed_ns() / 1000000 >= size_changed_at + 500 {
+            vault.work.keep_window_size(last_w, last_h)
+            size_pending = false
+        }
         // The tabs are written down as they change.
         if !s.loading && !s.root.is_empty() {
             let now = s.session()
@@ -138,6 +162,7 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
         if s.done { r.request_quit() }
     }
     vault.chat.Transport.drop()
+    if size_pending { vault.work.keep_window_size(last_w, last_h) }
     r.close()
     0
 }
