@@ -1159,8 +1159,10 @@ priv fn callout(text: str, mut out: Vec<Piece>) -> u64 {
     if start < line && (text.byte(start) == '-' || text.byte(start) == '+') { start += 1 }
     let title = text[start..line].trim()
     let name: str = if title.is_empty() { text[2..close].clone() } else { title }
-    let shown = "${std.text.ascii_upper_str(name[0..1].clone())}${name[1..name.len()]}"
-    out.push(Piece { text: if title.is_empty() { shown } else { name }, look: Look { face: SEMIBOLD, ink: .Accent } })
+    let shown = if title.is_empty() && !name.is_empty() && name.byte(0) < 128 {
+        "${std.text.ascii_upper_str(name[0..1].clone())}${name[1..name.len()]}"
+    } else { name }
+    out.push(Piece { text: shown, look: Look { face: SEMIBOLD, ink: .Accent } })
     if line < text.len() { out.push(Piece { text: "", look: Look {}, hard: true }); line + 1 } else { line }
 }
 

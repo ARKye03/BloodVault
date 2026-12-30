@@ -248,3 +248,30 @@ test "an embedded heading excludes surrounding sections" {
         assert p.text.contains("include") && !p.text.contains("exclude")
     }
 }
+
+test "callouts preserve multibyte titles and type names" {
+    for title in ["\u{218}edin\u{21b}\u{103}", "\u{1f4cc} Plan", "\u{ce}nsemn\u{103}ri"] {
+        let p = lay("> [!note] $title\n> body\n", 600.0)
+        assert p.text.contains(title)
+    }
+    assert lay("> [!\u{ee}ntrebare]\n> body\n", 600.0).text.contains("\u{ee}ntrebare")
+}
+
+test "function scripts precede spacing and limits sit below lim" {
+    assert vault.math.inline("\\sin^2 x") == .Some("sin\u{b2} x")
+    assert vault.math.inline("\\log_2 x") == .Some("log\u{2082} x")
+    let p = lay("$$$$\n\\lim_{n \\to \\infty} a_n\n$$$$\n", 600.0)
+    let words = p.drawings[0].words
+    assert words[0].text == "lim" && words[1].text == "n"
+    let mid = words[0].x + words[0].w / 2.0
+    let lower = (words[1].x + words[3].x + words[3].w) / 2.0
+    assert words[1].y > words[0].y && lower > mid - 0.01 && lower < mid + 0.01
+}
+
+test "indexed radicals draw the degree or leave unsupported input intact" {
+    assert vault.math.inline("\\sqrt[3]{x}") == .Some("\u{221b}x")
+    assert vault.math.inline("\\sqrt[4]{x}") == .Some("\u{221c}x")
+    assert vault.math.inline("\\sqrt[n]{x}") == .None
+    let p = lay("$$$$\n\\sqrt[3]{x}\n$$$$\n", 600.0)
+    assert p.drawings[0].words[0].text == "3" && p.drawings[0].words[1].text == "x"
+}
