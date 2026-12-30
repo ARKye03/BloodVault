@@ -164,3 +164,14 @@ test "a task box is made, checked and unchecked where the caret is" {
     assert two.text == "- [ ] one\n  2. [ ] two\n"
     assert two.undo_step() && two.text == "- one\n  2. two\n"
 }
+
+test "outdenting a partly selected indent never extends the selection to another line" {
+    for first in ["", "before\n"] {
+        let b = Buffer.new("$first    a\n    b\nlast line here")
+        b.place(first.len(), false)
+        b.place(first.len() + 1, true)
+        b.indent(true)
+        b.insert("x")
+        assert b.text == "${first}x  a\n    b\nlast line here"
+    }
+}

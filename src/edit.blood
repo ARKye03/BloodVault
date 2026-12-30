@@ -408,7 +408,7 @@ pub fn Buffer.indent(mut b: Buffer, out: bool) {
     b.replace(first, last, block)
     let start = std.num.max(first.to_i64(), a.to_i64() + head).to_u64()
     b.place(start, false)
-    if !one { b.place((z.to_i64() + total).to_u64(), true) }
+    if !one { b.place(std.num.max(first.to_i64(), z.to_i64() + total).to_u64(), true) }
 }
 
 /// Wraps the selection in `mark`, or unwraps it when it already is.
