@@ -345,7 +345,7 @@ def machine(ctx):
     asar = newest_asar()
     return dict(
         part="machine", cpu=cpu[0].strip(), gpu=cpu[1].strip(), cores=psutil.cpu_count(False), threads=psutil.cpu_count(),
-        memory=psutil.virtual_memory().total, system=platform.platform(), bloodvault=version, blood="0.0.25",
+        memory=psutil.virtual_memory().total, system=platform.platform(), bloodvault=version, blood="0.0.27",
         obsidian=asar[0].stem.split("-")[1] if asar else "installer", notes=ctx.notes,
         date=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), command=" ".join(sys.argv),
     )
