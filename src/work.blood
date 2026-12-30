@@ -418,7 +418,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
                 return
             }
             learn(mut s, path, d.text)
-            if s.tab_of(path) is .Some(i) { s.tabs[i].take(d) }
+            if s.tab_of(path) is .Some(i) { s.tabs[i].take(d); if i == s.active { s.suggest = .None } }
         }
         .Picture(path) => picture(mut s, path, host)
         .Refresh => refresh(mut s)
@@ -459,7 +459,10 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .Recover { path, slot } => {
             if vault.history.read(s.root, path, slot) is .Some(text) {
                 let stem = vault.path.without_extension(path)
-                let name = "$stem recovered $slot.md"
+                let suffix = " recovered $slot.md"
+                let limit = stem.len() - vault.path.file_name(stem).len() + 240 - suffix.len()
+                let end = std.text.floor_char_boundary(stem, std.num.min(stem.len(), limit))
+                let name = "${stem[0..end]}$suffix"
                 s.jobs.push(.Create { path: name, text, cursor: .None })
             } else { s.say("Recovery copy unavailable", true) }
         }
@@ -807,7 +810,7 @@ priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
                     s.tabs[i].saved = d.text.clone()
                 }
             }
-        } else { s.tabs[i].take(d) }
+        } else { s.tabs[i].take(d); if i == s.active { s.suggest = .None } }
     }
 }
 
@@ -914,6 +917,16 @@ priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str, done: bo
 priv struct Pending { path: str, doc: vault.disk.Doc, count: u64 }
 
 priv fn prepare(s: vault.app.State, from: str, to: str) -> std.Result<Vec<Pending>, str> needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    // A tab can outlive a file deleted by another program. Save identifies tabs by path.
+    for tab in s.tabs {
+        let dest = vault.path.moved(tab.path, from, to)
+        if dest == tab.path { continue }
+        for other in s.tabs {
+            if other.path != tab.path && vault.scan.name_key(other.path) == vault.scan.name_key(dest) {
+                return .Err("Close the tab for $dest before moving")
+            }
+        }
+    }
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return .Err("Cannot read the vault") }
     for skipped in got.skipped {
         if skipped == from || skipped.starts_with("$from/") { return .Err("Cannot safely move unreadable notes") }

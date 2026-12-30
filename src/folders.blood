@@ -87,6 +87,7 @@ pub fn rewrite(ix: vault.index.Index, next: vault.index.Index, files: Vec<str>, 
         }
         if link.start < kept || link.end > n.text.len() { return .None }
         out.push(n.text[kept..link.start])
+        if link.single_quoted && target.contains("'") { return .None }
         out.push(target)
         kept = link.end
         count += 1

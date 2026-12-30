@@ -236,7 +236,16 @@ priv fn source_of(text: str, l: Live, page: vault.page.Page, fenced: Vec<bool>, 
     let top = hit
     while top > 0 && page.lines[top - 1].kind != .Gap && block_line(l.starts, fenced, body, page.lines[top - 1].src) == first { top -= 1 }
     let limit = end_of(text, l.starts, span_of(text, l, fenced, first).1 - 1)
-    let s = l.starts[first]
+    if text.contains("%%") {
+        // The reader blanks comments byte for byte, preserving the original offsets.
+        let (visible, _) = vault.reading.visible(text)
+        return match_source(visible, page, l.starts[first], limit, top, po)
+    }
+    match_source(text, page, l.starts[first], limit, top, po)
+}
+
+priv fn match_source(text: str, page: vault.page.Page, start: u64, limit: u64, top: u64, po: u64) -> u64 {
+    let s = start
     for i in page.lines[top].at..po {
         let c = page.text.byte(i)
         if c <= 32 { continue }

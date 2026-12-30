@@ -29,7 +29,7 @@ test "code never links or tags" {
 }
 
 test "markdown links to notes count, web links do not" {
-    assert targets("[x](Other%20note.md) [y](https://a.com/b.md) [z](./c.md#h) [w](pic.png)") == "Other note@0 c@0"
+    assert targets("[x](Other%20note.md) [y](https://a.com/b.md) [z](./c.md#h) [w](pic.png)") == "Other note@0 ./c@0"
 }
 
 test "tags need a letter and a boundary" {
@@ -124,4 +124,21 @@ test "an encoded image extension retains the original replacement span" {
     assert d.picture && d.target == "work/pic.png" && text[d.start..d.end] == "work/pic%2Epng"
     assert facts("![](work/pic%252Epng)", true).destinations.is_empty()
     assert targets("![[map.png]] [[map.png]] [note](map.png.md)") == "map.png@0 map.png@0"
+}
+
+test "quoted fences end when the quote ends and never hide later links" {
+    assert targets("> [!note]\n> ~~~\n> [[Code]]\n[[Outside]]") == "Outside@3"
+    assert targets("~~~\n> ~~~\n[[Code]]\n~~~\n[[Outside]]") == "Outside@4"
+}
+
+test "quoted property links in lists skip YAML comments and plain text" {
+    let text = "---\nrelated: [\"[[A]]\", '[[B|label]]'] # [[ignore]]\nmore:\n  - \"[[C]]\"\n# link: \"[[D]]\"\ntitle: \"See [[E]]\"\n---"
+    assert targets(text) == "A@1 B@1 C@3"
+}
+
+test "name comparison retains accents and orders combining marks" {
+    assert name_key("Față") != name_key("Fata")
+    assert name_key("résumé") == name_key("re\u{301}sume\u{301}")
+    assert name_key("ậ") == name_key("a\u{302}\u{323}")
+    assert name_key("각") == name_key("\u{1100}\u{1161}\u{11a8}")
 }

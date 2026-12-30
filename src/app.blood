@@ -1092,7 +1092,8 @@ priv fn State.follow(mut s: State, at: u32, fresh: bool) {
         .Note(name) => s.go(name, fresh)
         .Anchor { name, part } => {
             let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
-            let dest = if vault.path.is_markdown(name) { s.ix.find_path(name) } else { s.ix.resolve(name, from) }
+            let relative = name.starts_with("./") || name.starts_with("../")
+            let dest = if !relative && vault.path.is_markdown(name) { s.ix.find_path(name) } else { s.ix.resolve(name, from) }
             if dest is .Some(id) {
                 let path = s.ix.notes[id.to_u64()].path.clone()
                 let source = if s.tab_of(path) is .Some(idx) { s.tabs[idx].buf.text.clone() } else { s.ix.notes[id.to_u64()].text.replace("\r\n", "\n") }
@@ -1120,7 +1121,10 @@ priv fn State.go(mut s: State, name: str, fresh: bool) {
         s.open(path, fresh, .None, true)
         return
     }
-    if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
+    let target = if name.starts_with("./") || name.starts_with("../") {
+        vault.path.relative(vault.path.folder(s.active_path()), name) ?? ""
+    } else { name.clone() }
+    if vault.path.clean_note(target) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
     else { s.say("\"$name\" is not a name a note can have", true) }
 }
 

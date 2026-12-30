@@ -167,3 +167,12 @@ test "edge cursor hits report horizontal and vertical resize axes" {
     let (nx, ny) = v.edge_at(b, mx, my, 800.0, 600.0)
     assert nx == 0 && ny == 0
 }
+
+test "deletion keeps unrelated edges and their exact extension data" {
+    provide { vault.plugins.Js } {
+        let keep = "{\"fromNode\":\"b\",\"toNode\":\"c\",\"large\":12345678901234567890}"
+        let src = "{\"edges\":[{\"fromNode\":\"b\",\"toNode\":\"a\"},$keep,{\"fromNode\":\"a\",\"toNode\":\"b\"}],\"nodes\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]}"
+        let got = vault.canvas.edit_json(src, "[{\"id\":\"a\",\"delete\":true}]") ?? ""
+        assert got == "{\"edges\":[$keep],\"nodes\":[{\"id\":\"b\"},{\"id\":\"c\"}]}"
+    }
+}

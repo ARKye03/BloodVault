@@ -18,6 +18,7 @@ pub struct Destination {
     pub end: u64
     pub markdown: bool = false
     pub picture: bool = false
+    pub single_quoted: bool = false
 }
 
 /// One `key: value` of the frontmatter, lists joined with commas.
@@ -54,6 +55,48 @@ pub fn fold(s: str) -> str {
         i += d.len
     }
     out.to_str() catch { std.Malformed { .. } => low }
+}
+
+/// Compare names in canonical decomposed form, retaining accents and leaving
+/// the original file name intact. Equal combining classes keep their order.
+pub fn name_key(text: str) -> str {
+    let low = std.text.lower(text)
+    let i = std.bytes.find_non_ascii(low, 0, low.len())
+    if i == low.len() { return low }
+    let key = Name { out: low[0..i].clone() }
+    while i < low.len() {
+        let d = std.text.decode_char(low, i)
+        key.add(std.text.Char(d.c))
+        i += d.len
+    }
+    key.flush()
+    key.out
+}
+
+priv struct Name {
+    out: str
+    marks: Vec<(u8, u64, std.text.Char)> = []
+}
+
+priv fn Name.flush(mut key: Name) {
+    if key.marks.is_empty() { return }
+    key.marks.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    for m in key.marks { std.text.push_char(mut key.out, m.2) }
+    key.marks.clear()
+}
+
+priv fn Name.add(mut key: Name, c: std.text.Char) {
+    match std.text.decompose(c) {
+        .Some(.Single(a)) => key.add(a)
+        .Some(.Pair(a, b)) => { key.add(a); key.add(b) }
+        .None => {
+            let rank = std.text.combining_class(c)
+            if rank == 0 {
+                key.flush()
+                std.text.push_char(mut key.out, c)
+            } else { key.marks.push((rank, key.marks.len(), c)) }
+        }
+    }
 }
 
 /// Lowercase Latin letters whose canonical decomposition is an ASCII base and marks.
@@ -236,9 +279,8 @@ pub fn note_dest(dest: str) -> Option<str> {
 
 priv fn decoded_note(name: str) -> Option<str> {
     if name.contains(":") || !vault.path.is_markdown(name) { return .None }
-    let start: u64 = if name.starts_with("./") { 2 } else { 0 }
     let end = if vault.path.extension_len(name) == 3 { name.len() - 3 } else { name.len() }
-    .Some(name[start..end].clone())
+    .Some(name[0..end].clone())
 }
 
 /// Offset past a code span opening at `at`, or `at` past its backticks when it never closes on
@@ -257,6 +299,42 @@ pub fn skip_code(text: str, at: u64, end: u64) -> u64 {
     at + run
 }
 
+/// Obsidian stores links as quoted YAML scalars, including items in lists.
+/// Restrict edits to complete wikilinks, leaving comments and prose alone.
+priv fn property_links(text: str, stop: u64, positions: bool, mut out: Facts) {
+    let at: u64 = 0
+    let line: u32 = 0
+    while at < stop {
+        let end = std.bytes.find_byte(text, at, stop, '\n')
+        let i = at
+        while i < end && text.byte(i) <= 32 { i += 1 }
+        if i < end && text.byte(i) != '#' {
+            if text.byte(i) == '-' { i += 1 }
+            else { i = std.bytes.find_byte(text, i, end, ':') + 1 }
+            while i < end {
+                let b = text.byte(i)
+                if b <= 32 || b == ',' || b == '[' { i += 1; continue }
+                if b != '"' && b != 39 { break }
+                let start = i + 1
+                i = start
+                while i < end && text.byte(i) != b {
+                    if b == '"' && text.byte(i) == '\\' { i += 1 }
+                    i += 1
+                }
+                if i >= end { break }
+                if std.text.matches_at(text, start, "[[") && wikilink_end(text, start) == i {
+                    let before = out.destinations.len()
+                    scan_line(text, start, i, line, positions, mut out)
+                    if b == 39 && out.destinations.len() > before { out.destinations[before].single_quoted = true }
+                }
+                i += 1
+            }
+        }
+        at = end + 1
+        line += 1
+    }
+}
+
 pub fn facts(text: str, positions: bool = false) -> Facts {
     let out = Facts {}
     for f in fields(text) {
@@ -272,6 +350,7 @@ pub fn facts(text: str, positions: bool = false) -> Facts {
     }
     let n = text.len()
     let at = body_start(text)
+    if at > 0 { property_links(text, at, positions, mut out) }
     let line: u32 = std.bytes.count_byte(text[0..at], '\n').to_u32()
     let fence = Fence {}
     while at < n {
@@ -283,11 +362,18 @@ pub fn facts(text: str, positions: bool = false) -> Facts {
     out
 }
 
-pub struct Fence { pub mark: u8 = 0, pub width: u64 = 0 }
+pub struct Fence { pub mark: u8 = 0, pub width: u64 = 0, pub quotes: u64 = 0 }
 
 pub fn Fence.consume(mut f: Fence, text: str, start: u64, end: u64) -> bool {
     let i = start
-    while i < end && text.byte(i) == ' ' { i += 1 }
+    let depth: u64 = 0
+    while i < end {
+        if text.byte(i) == ' ' || text.byte(i) == '\t' { i += 1; continue }
+        if text.byte(i) != '>' || (f.width > 0 && depth == f.quotes) { break }
+        depth += 1
+        i += 1
+    }
+    if depth < f.quotes { f.width = 0 }
     if i == end { return f.width != 0 }
     let b = text.byte(i)
     if b != 96 && b != '~' { return f.width != 0 }
@@ -298,6 +384,7 @@ pub fn Fence.consume(mut f: Fence, text: str, start: u64, end: u64) -> bool {
         return true
     }
     if past - i < 3 { return false }
+    f.quotes = depth
     f.mark = b
     f.width = past - i
     true

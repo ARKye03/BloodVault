@@ -336,6 +336,8 @@ priv fn row_end(rows: Vec<Row>, row: u64, text: str) -> u64 {
     if row + 1 < rows.len() && rows[row + 1].line == r.line && r.end > r.start { prev_char(text, r.end) } else { r.end }
 }
 
+priv fn task_mark(c: u8) -> bool { c == ' ' || c == 'x' || c == 'X' }
+
 /// The list marker a new line after `line` should start with: bullets, tasks, numbers, quotes.
 priv fn next_marker(line: str, increment: bool = true) -> str {
     let i: u64 = 0
@@ -345,7 +347,7 @@ priv fn next_marker(line: str, increment: bool = true) -> str {
     if rest.starts_with("> ") { return "$indent> " }
     for mark in ["- ", "* ", "+ "] {
         if !rest.starts_with(mark) { continue }
-        let task = rest.len() >= 6 && rest.byte(2) == '[' && rest.byte(4) == ']' && rest.byte(5) == ' '
+        let task = rest.len() >= 6 && rest.byte(2) == '[' && task_mark(rest.byte(3)) && rest.byte(4) == ']' && rest.byte(5) == ' '
         return if task { "$indent$mark[ ] " } else { "$indent$mark" }
     }
     let d: u64 = 0
@@ -444,7 +446,7 @@ priv fn box_at(line: str) -> (u64, bool) {
 /// One line with its box flipped, or given one. Also returns where the change begins.
 priv fn flipped(line: str) -> (str, u64) {
     let (at, listed) = box_at(line)
-    if listed && at + 3 <= line.len() && line.byte(at) == '[' && line.byte(at + 2) == ']' && (at + 3 == line.len() || line.byte(at + 3) == ' ' || line.byte(at + 3) == '\t') {
+    if listed && at + 3 <= line.len() && line.byte(at) == '[' && task_mark(line.byte(at + 1)) && line.byte(at + 2) == ']' && (at + 3 == line.len() || line.byte(at + 3) == ' ' || line.byte(at + 3) == '\t') {
         let mark: str = if line.byte(at + 1) == ' ' { "x" } else { " " }
         return ("${line[0..at + 1]}$mark${line[at + 2..line.len()]}", at)
     }

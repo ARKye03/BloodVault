@@ -103,6 +103,12 @@ pub fn is_picture(name: str) -> bool {
 /// root, then by file name anywhere. Only paths of `files` come back, so nothing outside the
 /// vault can be named.
 pub fn find_picture(files: Vec<str>, folder: str, name: str) -> Option<str> {
+    // An explicit vault-root link cannot be shadowed by a nearer picture.
+    if name.starts_with("/") {
+        let rel = clean(name[1..name.len()].clone())?
+        for file in files { if file == rel { return .Some(file.clone()) } }
+        return .None
+    }
     let want = clean(name)?
     if !folder.is_empty() {
         let near = "$folder/$want"

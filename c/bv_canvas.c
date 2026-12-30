@@ -236,6 +236,57 @@ static int append_patched(CBuf *out, const char *s, size_t end, size_t start, CO
     return cbuf_put(out, "}", 1);
 }
 
+/* Read decoded endpoints from the validated array, but copy surviving objects
+ * verbatim. Edges may precede nodes and may include unknown extension fields. */
+static int prune_edges(JSContext *ctx, JSValue root, CBuf *out, COp *ops, uint32_t count) {
+    size_t start, end;
+    if (!find_field(out->p, 0, out->len, "edges", 5, &start, &end)) return 1;
+    if (out->p[start] != '[') return 1;
+    JSValue edges = JS_GetPropertyStr(ctx, root, "edges");
+    size_t read = start + 1, write = read;
+    uint32_t index = 0;
+    int ok = JS_IsArray(edges);
+    while (ok) {
+        read = ws(out->p, end, read);
+        if (read >= end - 1) break;
+        size_t past = value_end(out->p, end, read);
+        if (past <= read || past >= end) { ok = 0; break; }
+        JSValue edge = JS_GetPropertyUint32(ctx, edges, index++);
+        int drop = 0;
+        if (JS_IsException(edge)) ok = 0;
+        for (int side = 0; ok && !drop && JS_IsObject(edge) && side < 2; side++) {
+            JSValue id = JS_GetPropertyStr(ctx, edge, side ? "toNode" : "fromNode");
+            if (JS_IsException(id)) ok = 0;
+            if (JS_IsString(id)) {
+                size_t len;
+                const char *s = JS_ToCStringLen(ctx, &len, id);
+                if (!s) ok = 0;
+                for (uint32_t j = 0; ok && j < count; j++) {
+                    if (ops[j].del && ops[j].idlen == len && !memcmp(ops[j].id, s, len)) {
+                        drop = 1;
+                        break;
+                    }
+                }
+                if (s) JS_FreeCString(ctx, s);
+            }
+            JS_FreeValue(ctx, id);
+        }
+        JS_FreeValue(ctx, edge);
+        if (!drop) {
+            if (write > start + 1) out->p[write++] = ',';
+            memmove(out->p + write, out->p + read, past - read);
+            write += past - read;
+        }
+        read = ws(out->p, end, past);
+        if (read < end - 1 && out->p[read] == ',') read++;
+    }
+    JS_FreeValue(ctx, edges);
+    if (!ok) return 0;
+    memmove(out->p + write, out->p + end - 1, out->len - end + 1);
+    out->len -= end - 1 - write;
+    return 1;
+}
+
 int32_t bv_canvas_edit(const uint8_t *raw, size_t n, const uint8_t *ops, size_t no) {
     free(result); result = NULL; result_len = 0;
     if (n > 16u * 1024u * 1024u || no > 4u * 1024u * 1024u) return -1;
@@ -344,6 +395,12 @@ int32_t bv_canvas_edit(const uint8_t *raw, size_t n, const uint8_t *ops, size_t 
             i = ve;
         }
         if (ok) ok = cbuf_put(&out, "]", 1) && cbuf_put(&out, raw_text + nodes_e, n - nodes_e);
+    }
+    for (uint32_t j = 0; ok && j < op_count; j++) {
+        if (parsed[j].del) {
+            ok = prune_edges(ctx, rawv, &out, parsed, op_count);
+            break;
+        }
     }
     if (ok && out.p) {
         result = out.p; result_len = out.len; out.p = NULL;
