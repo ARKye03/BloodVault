@@ -64,7 +64,7 @@ The editor shows the note formatted while you type. Only the paragraph under the
 
 ![The formatted editor](docs/live.png)
 
-Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are saved on their own a moment after you stop typing, when you switch tabs and when you close the window. The split view shows the source on one side and the result on the other.
+Type `[[` and it offers the notes of the vault. `![[` offers pictures and notes. Notes are saved on their own a moment after you stop typing, when you switch tabs and when you close the window. The split view shows the source on one side and the result on the other.
 
 ![Split view](docs/editor.png)
 
@@ -293,7 +293,7 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 Thanks to [RazorCMV](https://github.com/RazorCMV) for testing BloodVault with multilingual notes and sharing steps to reproduce [editor and indexing bugs](https://github.com/DevModee/BloodVault/issues?q=is%3Aissue+author%3ARazorCMV).
 
-[be9hop](https://github.com/be9hop) proposed [folder management, heading and block navigation, and note embeds](https://github.com/DevModee/BloodVault/pull/1). [mikesmullin](https://github.com/mikesmullin) proposed [JSON Canvas support](https://github.com/DevModee/BloodVault/pull/2).
+[be9hop](https://github.com/be9hop) contributed [folder management, heading and block navigation, and note embeds](https://github.com/DevModee/BloodVault/pull/1). [mikesmullin](https://github.com/mikesmullin) proposed [JSON Canvas support](https://github.com/DevModee/BloodVault/pull/2).
 
 See [everyone who has contributed code](https://github.com/DevModee/BloodVault/graphs/contributors) or [learn how to contribute](CONTRIBUTING.md).
 

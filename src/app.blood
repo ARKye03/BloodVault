@@ -958,11 +958,10 @@ priv fn State.resuggest(mut s: State) {
     if s.tabs[i].in_code(from) { return }
     let query: str = s.tabs[i].buf.text[from..caret].clone()
     let path = s.active_path()
+    let notes = vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
     let items = if from >= 3 && s.tabs[i].buf.text.byte(from - 3) == '!' {
-        vault.suggest.pictures(s.files, query)
-    } else {
-        vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
-    }
+        vault.suggest.embeds(s.files, query, move notes)
+    } else { move notes }
     if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
 }
 
