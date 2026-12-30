@@ -212,6 +212,11 @@ priv fn next_at(text: str, from: u64, limit: u64, c: u8) -> u64 {
             let bar = std.bytes.find_byte(text, i, close, '|')
             if bar < close { i = bar + 1; continue }
         }
+        if c != ']' && text.byte(i) == ']' && i + 1 < limit && text.byte(i + 1) == '('
+            && vault.scan.destination(text, i + 2, limit) is .Some((_, _, after)) {
+            i = after
+            continue
+        }
         if text.byte(i) == c { return i }
         i += 1
     }

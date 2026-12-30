@@ -89,3 +89,19 @@ test "long lines wrap and every byte is on one row" {
     let empty = lay("", 0)
     assert empty.live.rows.len() == 1 && empty.live.h == 25.0
 }
+
+test "a click after a Markdown link skips a repeated word in its hidden address" {
+    let n = lay("# First\n\nSee [site](https://example.com/world) world", 0)
+    let seen = false
+    for k in n.live.tail..n.page.lines.len() {
+        for g in n.page.lines[k].segs {
+            if !g.text.contains("world") { continue }
+            let y = n.page.lines[k].y + n.live.dy + 10.0
+            let x = g.x + find(g.text, "world").to_f32() * 7.5
+            let (at, _) = vault.live.hit(n.text, n.live, n.page, n.fenced, x + 1.0, y)
+            assert at == n.text.len() - 5
+            seen = true
+        }
+    }
+    assert seen
+}

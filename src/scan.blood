@@ -304,7 +304,7 @@ pub fn Fence.consume(mut f: Fence, text: str, start: u64, end: u64) -> bool {
 }
 
 /// A destination span, excluding optional brackets, fragment and title.
-priv fn destination(text: str, pos: u64, end: u64) -> Option<(u64, u64, u64)> {
+pub fn destination(text: str, pos: u64, end: u64) -> Option<(u64, u64, u64)> {
     let i = pos
     while i < end && text.byte(i) <= 32 { i += 1 }
     if i >= end { return .None }
