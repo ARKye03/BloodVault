@@ -426,7 +426,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         }
         .Copy(text) => if !ui.engine.host_clipboard_write(host, text) { s.say("The clipboard is busy, nothing was copied", true) }
         .Paste => {
-            let png = ui.desktop.clipboard_read_png() catch { err => {
+            let png = clipboard_png() catch { err => {
                 if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
                 else { s.say("Could not read the clipboard: $err", true) }
                 return
@@ -544,17 +544,23 @@ priv fn save_canvas(mut s: vault.app.State, path: str, force: bool = false, manu
     }
 }
 
+/// Prefer the desktop host. Linux can also read PNGs with wl-paste or xclip.
+priv fn clipboard_png() -> Option<Vec<u8>> needs { ui.desktop.Host, vault.plugins.Js } fails { ui.desktop.Error } {
+    let png = ui.desktop.clipboard_read_png() catch { err => {
+        if !std.os.linux() { fail err }
+        .None
+    } }
+    if png is .None && std.os.linux() { return vault.canvas.linux_clipboard_png() }
+    move png
+}
+
 /// Add one PNG attachment and node, keeping the existing Canvas JSON intact.
 priv fn paste_canvas(mut s: vault.app.State, path: str, x: f32, y: f32, zoom: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, ui.desktop.Host, vault.plugins.Js } {
     let i = s.tab_of(path) ?? return
     if s.tabs[i].canvas is .None || s.tabs[i].read_only { s.say("This canvas cannot be edited", true); return }
     let current = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => { s.say("Canvas could not be read; refresh and try again", true); return } }
     if current.stamp != s.tabs[i].stamp { s.say("Canvas changed on disk; refresh and try again", true); return }
-    let png = ui.desktop.clipboard_read_png() catch { err => { if !std.os.linux() { s.say("Clipboard unavailable: $err", true); return }; .None } }
-    if png is .None && std.os.linux() {
-        let fallback = vault.canvas.linux_clipboard_png()
-        png = fallback
-    }
+    let png = clipboard_png() catch { err => { s.say("Clipboard unavailable: $err", true); return } }
     let bytes = png ?? { s.say("The clipboard has no supported image", true); return }
     if bytes.len() > vault.disk.MAX_PICTURE_BYTES { s.say("The clipboard image is too large", true); return }
     let img = image.decode(bytes.view_of(), image.Caps { max_pixels: 40_000_000 }) catch { err => { s.say("The clipboard image could not be read: $err", true); return } }

@@ -74,6 +74,8 @@ Reading view hides paired `%%comments%%` and trailing block IDs, highlights `==m
 
 Paste a clipboard PNG into the editor with `Ctrl+V` on desktops that support image clipboard access. BloodVault writes a new attachment and inserts its wiki link. It reads `attachmentFolderPath` from `.obsidian/app.json` and defaults to the vault root. Undo removes the link and leaves the file in place.
 
+On Linux, builds from `main` use `wl-paste` (from `wl-clipboard`) on Wayland or `xclip` on X11 for PNG paste in notes and Canvas. The 0.7.1 Linux download predates this support.
+
 ### Local recovery
 
 Before replacing a note, BloodVault saves the previous bytes once per five-minute interval. Open `Ctrl+P`, choose **Recover a previous version of this note** and pick a time to open a separate copy. History is keyed by vault and note path. Moving a note starts a new history at the destination.
