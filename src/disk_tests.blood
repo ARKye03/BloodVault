@@ -97,3 +97,37 @@ test "create and rename never replace a note" {
         assert std.sys.Fs.read_text("$root/moved/Three.md")? == "2"
     }
 }
+
+test "a save accounts for BOM and CRLF before crossing the read limit" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Limit.md", "unchanged")?
+        let doc = open(root, "Limit.md")?
+        doc.text = "x".repeat(vault.index.MAX_NOTE_BYTES - 4)
+        doc.text.push("\n")
+        doc.bom = true
+        assert !too_large(doc)
+        doc.crlf = true
+        assert too_large(doc)
+        assert save(root, "Limit.md", doc) is .Failed(_)
+        assert open(root, "Limit.md")?.text == "unchanged"
+    }
+}
+
+test "a case-only rename cannot replace a different note" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "plan.md", "a")?
+        assert rename(root, "plan.md", "Plan.md").is_none()
+        assert open(root, "Plan.md")?.text == "a"
+        if !std.sys.Fs.exists("$root/plan.md")? {
+            put(root, "plan.md", "b")?
+            assert rename(root, "plan.md", "Plan.md").is_some()
+            assert open(root, "Plan.md")?.text == "a"
+        }
+    }
+}
