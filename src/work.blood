@@ -271,9 +271,18 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys
         if line.len() < 3 || line.byte(1) != '\t' { continue }
         let path: str = line[2..line.len()].clone()
         if s.ix.find_path(path) is .None && !s.canvases.contains(path) { continue }
-        let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
         let mark = line.byte(0)
         let mode: vault.app.Mode = if mark == 'w' || mark == 'W' { .Write } else if mark == 's' || mark == 'S' { .Split } else { .Read }
+        // 0.7.1 could record the launch note twice. Preserve the selected view.
+        if s.tab_of(path) is .Some(i) {
+            if mark >= 'A' && mark <= 'Z' {
+                front = i
+                if s.tabs[i].canvas.is_none() { s.tabs[i].mode = mode }
+                else { camera_tab = .Some(i) }
+            }
+            continue
+        }
+        let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
         if mark >= 'A' && mark <= 'Z' { front = s.tabs.len() }
         if vault.path.is_canvas(path) {
             if vault.canvas.parse(d.text) is .Some(board) {
@@ -348,6 +357,12 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             }
         }
         .Read { path, fresh, line, visit } => {
+            // The vault's first note and a shell launch can queue the same read.
+            // Saving by path requires a single buffer even when both were queued.
+            if s.tab_of(path).is_some() {
+                s.open(path, fresh, line, visit)
+                return
+            }
             let d = vault.disk.open(s.root, path) catch {
                 std.sys.IoError { kind, path: _ } => {
                     s.say("${vault.path.stem(path)} could not be opened: $kind", true)

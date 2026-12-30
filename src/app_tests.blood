@@ -1112,6 +1112,45 @@ test "opening a note selects it inside the nearest vault and keeps its extension
     }
 }
 
+test "direct launch of the first note has one buffer for save and autosave" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Note.md", "original")?
+        let s = vault.app.State.new()
+        s.jobs.push(.Load(std.path.join(root, "Note.md")))
+        let _ = vault.work.run(mut s, 0)
+        assert s.tabs.len() == 1 && on(s) == "Note.md"
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("a")))
+        send(mut s, .Save)
+        assert get(root, "Note.md")? == "aoriginal" && s.dirty_tabs() == 0
+        send(mut s, .Edit(.Insert("b")))
+        s.autosave()
+        send(mut s, .Idle)
+        assert get(root, "Note.md")? == "aboriginal" && s.dirty_tabs() == 0
+    }
+}
+
+test "restoring duplicate launch tabs keeps one editable copy in the active mode" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Note.markdown", "original")?
+        put(root, "Home.md", "home")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        vault.work.restore(mut s, "r\tHome.md\nr\tNote.markdown\nW\tNote.markdown\n")
+        send(mut s, .Idle)
+        assert s.tabs.len() == 2 && s.active == 1 && s.tabs[1].mode == .Write
+        send(mut s, .Edit(.Insert("saved ")))
+        send(mut s, .Save)
+        assert get(root, "Note.markdown")? == "saved original" && get(root, "Home.md")? == "home"
+    }
+}
+
 test "a loose note opens from its parent and a directory with a suffix stays a directory" {
     provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
