@@ -171,6 +171,8 @@ pub enum Msg {
 
 @derive(Eq, Show)
 pub enum Job {
+    History { path: str }
+    Recover { path: str, slot: u64 }
     PickFolder
     Load { root: str }
     Read { path: str, fresh: bool, line: Option<u32>, visit: bool }
@@ -188,7 +190,7 @@ pub enum Job {
     Trash { path: str }
     FolderChange { old: str, name: str, remove: bool }
     /// Flip the box on `line` of `path`, if it still says `text`.
-    Tick { path: str, line: u32, text: str }
+    Tick { path: str, line: u32, text: str, done: bool }
     Url { url: str }
     /// Open or make the note of today. It needs the date.
     Today
@@ -233,6 +235,7 @@ priv const PICTURES_KEPT: u64 = 200
 priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
 
 pub struct Find {
+    priv path: str = ""
     pub text: str = ""
     /// What a match is replaced with, while the replace line is open.
     pub swap: Option<str> = .None
@@ -352,6 +355,7 @@ pub struct State {
     pub fresh: bool = false
     /// Notes whose tabs were closed, the last one at the end.
     pub closed: Vec<str> = []
+    pub editorial: bool = false
     pub light: bool = false
     /// The shape the mouse pointer should have.
     pub pointer: u8 = 0
@@ -365,6 +369,9 @@ pub struct State {
     /// Keys are named the way a Mac names them.
     pub mac: bool = false
     pub actions: Vec<Action> = []
+    pub menu: str = ""
+    priv options: Vec<Action> = []
+    priv menu_path: str = ""
     pub plugins: Vec<vault.plugins.Plugin> = []
     /// Open while a `[[` link is being typed.
     pub suggest: Option<vault.suggest.Suggest> = .None
@@ -472,7 +479,7 @@ priv fn State.tick_task(mut s: State, at: u64) {
             let path: str = b.rows[at].path.clone()
             let line = b.rows[at].line
             b.kept.push((path.clone(), line))
-            s.jobs.push(.Tick { path: move path, line, text: b.rows[at].text.clone() })
+            s.jobs.push(.Tick { path: move path, line, text: b.rows[at].text.clone(), done: !b.rows[at].done })
         }
         s.tasks = .Some(move b)
     }
@@ -611,6 +618,7 @@ pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, 
         path: path.clone(), buf: vault.edit.Buffer.new(d.text.clone()), saved: d.text.clone()
         crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp, mode: mode ?? keep
     }
+    if s.find is .Some(f) && f.path == path { s.find = .Some(Find { text: f.text.clone(), swap: f.swap.clone() }) }
     if line is .None { t.read_y = s.place_of(path) }
     if line is .Some(n) { t.jump_to(n) }
     if s.tabs.is_empty() {
@@ -631,7 +639,10 @@ pub fn State.session(s: State) -> str {
         out.push(if i == s.active { marks.1 } else { marks.0 })
         out.push("\t${s.tabs[i].path}\n")
     }
-    for (path, y) in s.places { out.push("@\t${y.to_u64()}\t$path\n") }
+    for (path, y) in s.places {
+        if s.tab_of(path) is .None { out.push("@\t${y.to_u64()}\t$path\n") }
+    }
+    for tab in s.tabs { if tab.read_y > 0.0 { out.push("@\t${tab.read_y.to_u64()}\t${tab.path}\n") } }
     out
 }
 
@@ -833,8 +844,20 @@ priv fn State.follow(mut s: State, at: u32, fresh: bool) {
         .Web(url) => s.jobs.push(.Url(url))
         .Task(at) => s.toggle_task(at)
         .Result(path) => s.open(path, fresh, .None, true)
-        .Tick { path, line, text } => s.jobs.push(.Tick { path, line, text })
+        .Tick { path, line, text, done } => s.jobs.push(.Tick { path, line, text, done })
         .Note(name) => s.go(name, fresh)
+        .Anchor { name, part } => {
+            let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
+            let dest = if vault.path.is_markdown(name) { s.ix.find_path(name) } else { s.ix.resolve(name, from) }
+            if dest is .Some(id) {
+                let path = s.ix.notes[id.to_u64()].path.clone()
+                let source = if s.tab_of(path) is .Some(idx) { s.tabs[idx].buf.text.clone() } else { s.ix.notes[id.to_u64()].text.replace("\r\n", "\n") }
+                if vault.refs.locate(source, part) is .Some(span) {
+                    let line = std.bytes.count_byte(source[0..span.start], '\n').to_u32()
+                    s.open(path, fresh, .Some(line), true)
+                } else { s.say("Could not find $part", true) }
+            } else { s.say("Could not find $name", true) }
+        }
     }
 }
 
@@ -903,16 +926,11 @@ pub fn fences(text: str) -> Vec<bool> {
     let out: Vec<bool> = []
     let head = vault.scan.body_start(text)
     let at: u64 = 0
-    let mark: u8 = 0
+    let fence = vault.scan.Fence {}
     let n = text.len()
     loop {
         let end = std.bytes.find_byte(text, at, n, '\n')
-        let i = at
-        while i < end && text.byte(i) == ' ' { i += 1 }
-        let b: u8 = if i + 2 < end { text.byte(i) } else { 0 }
-        let fence = (b == '`' || b == '~') && text.byte(i + 1) == b && text.byte(i + 2) == b && at >= head
-        out.push(mark != 0 || fence || at < head)
-        if fence { if mark == 0 { mark = b } else if mark == b { mark = 0 } }
+        out.push(at < head || fence.consume(text, at, end))
         if end >= n { break }
         at = end + 1
     }
@@ -1340,6 +1358,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Zoom(slot) => s.zoomed = .Some(slot)
         .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
             s.inserting = false
+            s.menu = ""
+            s.options.clear()
             s.commanding = true
             s.palette = .Some("")
             s.offer()
@@ -1349,7 +1369,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.query_rows is .Some(q) && row < q.rows.len() {
                 let r = q.rows[row]
                 if !r.task.is_empty() && r.id.to_u64() < s.ix.len() {
-                    s.jobs.push(.Tick { path: s.ix.notes[r.id.to_u64()].path.clone(), line: r.line, text: r.task.clone() })
+                    s.jobs.push(.Tick { path: s.ix.notes[r.id.to_u64()].path.clone(), line: r.line, text: r.task.clone(), done: !r.done })
                     s.jobs.push(.Search)
                 }
             }
@@ -1437,7 +1457,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Rename => if !s.tabs.is_empty() && s.dialog is .None {
             let path = s.active_path()
             s.palette = .None
-            s.dialog = .Name { text: path[0..path.len() - 3].clone(), from: .Some(path.clone()), error: "" }
+            s.dialog = .Name { text: if vault.path.extension_len(path) == 9 { path.clone() } else { vault.path.without_extension(path) }, from: .Some(path.clone()), error: "" }
             cmds.focus(name_id())
         }
         .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
@@ -1566,6 +1586,8 @@ priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
         ("chat", "Show or hide chat with Hermes or Grok", "Ctrl+Shift+J"),
     ]
     if !s.tabs.is_empty() {
+        out.push(("history", "Recover a previous version of this note", ""))
+        out.push(("outline", "Outline of this note", ""))
         out.push(("mode", "Switch between reading and editing", "Ctrl+E"))
         out.push(("split", "Show the source next to the result", ""))
         out.push(("task", "Check or uncheck the task", "Ctrl+L"))
@@ -1617,10 +1639,25 @@ priv fn command_msg(id: str) -> Msg {
     }
 }
 
-/// Lists what matches the query: commands of the plugins that are on, the app's own, and the
-/// switch of each plugin.
+/// Reuse the searchable command list for the outline and local history.
+pub fn State.submenu(mut s: State, title: str, move rows: Vec<Action>) {
+    if rows.is_empty() { s.say("No entries for $title"); return }
+    s.menu = title.clone()
+    s.menu_path = s.active_path()
+    s.options = move rows
+    s.palette = .Some("")
+    s.commanding = true
+    s.offer()
+}
+
 priv fn State.offer(mut s: State) {
     let query = vault.scan.fold(s.palette ?? "")
+    if !s.menu.is_empty() {
+        s.actions.clear()
+        for row in s.options { if vault.scan.fold(row.title).contains(query) { s.actions.push(row.clone()) } }
+        s.sel = 0
+        return
+    }
     let out: Vec<Action> = []
     for p in s.plugins {
         if !p.on { continue }
@@ -1654,6 +1691,30 @@ priv fn State.act(mut s: State, at: u64) -> Option<Msg> {
     let id = s.actions[at].plugin.clone()
     let command = s.actions[at].command.clone()
     s.palette = .None
+    if !s.menu.is_empty() && s.menu_path != s.active_path() { return .None }
+    if id.is_empty() && command == "history" { s.jobs.push(.History(s.active_path())); return .None }
+    if id.is_empty() && command.starts_with("recover/") {
+        let slot = std.num.parse_u64(command[8..command.len()]) ?? return .None
+        s.jobs.push(.Recover { path: s.active_path(), slot })
+        return .None
+    }
+    if id.is_empty() && command == "outline" && !s.tabs.is_empty() {
+        let rows: Vec<Action> = []
+        let list = vault.refs.outline(s.tabs[s.active].buf.text)
+        for (title, pos) in list {
+            rows.push(Action { title: title.clone(), command: "jump/$pos", plugin: "", hint: "Heading" })
+        }
+        s.submenu("Outline", move rows)
+        return .None
+    }
+    if id.is_empty() && command.starts_with("jump/") && !s.tabs.is_empty() {
+        let at = std.num.parse_u64(command[5..command.len()]) ?? 0
+        if at <= s.tabs[s.active].buf.text.len() {
+            s.tabs[s.active].jump = .Some(at)
+            s.tabs[s.active].buf.place(at, false)
+        }
+        return .None
+    }
     if id.is_empty() { return .Some(command_msg(command)) }
     if command.is_empty() { s.jobs.push(.Toggle(id)); return .None }
     if s.tabs.is_empty() { s.say("Open a note first"); return .None }
@@ -1699,7 +1760,7 @@ priv fn State.set_swap(mut s: State, move text: str) {
 /// Replaces the match the find line is on and moves to the next one.
 priv fn State.replace_one(mut s: State) {
     if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
-    s.refind()
+    s.refind(true)
     let (a, z, with): (u64, u64, str) = match s.find {
         .Some(f) => if f.at < f.hits.len() && f.swap is .Some(with) { (f.hits[f.at].0, f.hits[f.at].1, with.clone()) } else { return }
         .None => return
@@ -1719,7 +1780,7 @@ priv fn State.replace_one(mut s: State) {
 
 priv fn State.replace_all(mut s: State) {
     if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
-    s.refind()
+    s.refind(true)
     let i = s.active
     let (first, last, out, count): (u64, u64, str, u64) = match s.find {
         .Some(f) => if !f.hits.is_empty() && f.swap is .Some(with) {
@@ -1895,15 +1956,16 @@ priv fn State.answer(mut s: State, choice: Choice) {
     }
 }
 
-priv fn State.refind(mut s: State) {
+priv fn State.refind(mut s: State, force: bool = false) {
     if s.tabs.is_empty() { return }
     let i = s.active
     let read = s.tabs[i].mode == .Read
     let pics = if read { s.tabs[i].page_key.pics } else { 0 }
-    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read, pics }
-    if s.find is .Some(f) && f.key == key { return }
+    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read, pics, to: if read { s.ix_rev } else { 0 } }
+    if !force && s.find is .Some(f) && f.path == s.tabs[i].path && f.key == key { return }
     let open = std.mem.replace(mut s.find, .None)
     if move open is .Some(f) {
+        f.path = s.tabs[i].path.clone()
         f.key = key
         f.hits = if read { vault.search.find_all(s.tabs[i].page.text, f.text) } else { vault.search.find_all(s.tabs[i].buf.text, f.text) }
         if f.at >= f.hits.len() { f.at = 0 }

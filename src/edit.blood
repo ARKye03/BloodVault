@@ -337,7 +337,7 @@ priv fn row_end(rows: Vec<Row>, row: u64, text: str) -> u64 {
 }
 
 /// The list marker a new line after `line` should start with: bullets, tasks, numbers, quotes.
-priv fn next_marker(line: str) -> str {
+priv fn next_marker(line: str, increment: bool = true) -> str {
     let i: u64 = 0
     while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
     let indent: str = line[0..i].clone()
@@ -351,6 +351,7 @@ priv fn next_marker(line: str) -> str {
     let d: u64 = 0
     while d < rest.len() && d < 9 && std.text.is_ascii_digit(rest.byte(d)) { d += 1 }
     if d > 0 && d + 1 < rest.len() && (rest.byte(d) == '.' || rest.byte(d) == ')') && rest.byte(d + 1) == ' ' {
+        if !increment { return line[0..i + d + 2].clone() }
         let num = std.num.parse_u64(rest[0..d]) ?? 0
         return "$indent${num + 1}${rest[d..d + 2]}"
     }
@@ -363,7 +364,7 @@ pub fn Buffer.newline(mut b: Buffer) {
     let (s, _e) = line_bounds(b.text, a)
     let line: str = b.text[s..a].clone()
     let mark = next_marker(line)
-    if a == z && !mark.trim().is_empty() && line.len() <= mark.len() {
+    if a == z && !mark.trim().is_empty() && line.len() == next_marker(line, false).len() {
         // `- ` alone, or `9. ` before `10. `: the item is empty, so leave the list.
         b.replace(s, a, "")
         return
@@ -443,7 +444,7 @@ priv fn box_at(line: str) -> (u64, bool) {
 /// One line with its box flipped, or given one. Also returns where the change begins.
 priv fn flipped(line: str) -> (str, u64) {
     let (at, listed) = box_at(line)
-    if listed && at + 3 <= line.len() && line.byte(at) == '[' && line.byte(at + 2) == ']' {
+    if listed && at + 3 <= line.len() && line.byte(at) == '[' && line.byte(at + 2) == ']' && (at + 3 == line.len() || line.byte(at + 3) == ' ' || line.byte(at + 3) == '\t') {
         let mark: str = if line.byte(at + 1) == ' ' { "x" } else { " " }
         return ("${line[0..at + 1]}$mark${line[at + 2..line.len()]}", at)
     }
