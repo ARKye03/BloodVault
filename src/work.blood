@@ -418,12 +418,23 @@ priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, 
     s.ix_rev += 1
 }
 
+/// Explorer supplies backslashes. Split on portable separators but keep the original
+/// spelling of the vault path so folder and file launches share one session.
+priv fn launch_parent(path: str) -> Option<str> {
+    let portable = if std.os.windows() { std.text.replace_ascii_byte(path, '\\', '/') } else { path.clone() }
+    let parent = std.path.parent(portable) ?? return .None
+    if std.os.windows() && parent.len() == 2 && parent.ends_with(":") && portable.len() >= 3 {
+        return .Some(path[0..3].clone())
+    }
+    .Some(path[0..parent.len()].clone())
+}
+
 /// A note belongs to the nearest Obsidian vault, or its own directory.
 pub fn launch_target(input: str) -> (str, str) needs { std.sys.Fs } {
     if !vault.path.is_markdown(input) { return (input.clone(), "") }
     let info = std.sys.Fs.stat(input) catch { std.sys.IoError { .. } => return (input.clone(), "") }
     if !(info.kind is .File) { return (input.clone(), "") }
-    let parent = std.path.parent(input) ?? return (input.clone(), "")
+    let parent = launch_parent(input) ?? return (input.clone(), "")
     let folder = parent.clone()
     let file = vault.path.file_name(std.text.replace_ascii_byte(input, '\\', '/'))
     let rel = file.clone()
@@ -431,7 +442,7 @@ pub fn launch_target(input: str) -> (str, str) needs { std.sys.Fs } {
         let marker = std.path.join(folder, ".obsidian")
         let found = std.sys.Fs.exists(marker) catch { std.sys.IoError { .. } => false }
         if found { return (folder, rel) }
-        let up = std.path.parent(folder) ?? break
+        let up = launch_parent(folder) ?? break
         if up == folder { break }
         let name = vault.path.file_name(std.text.replace_ascii_byte(folder, '\\', '/'))
         rel = "$name/$rel"

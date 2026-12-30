@@ -1007,3 +1007,20 @@ test "a loose note opens from its parent and a directory with a suffix stays a d
         assert !s.editorial && on(s) == "Other.MD"
     }
 }
+
+test "resolved shell paths retain the vault session and the selected note" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, ".obsidian/appearance.json", "{}")?
+        for ext in ["md", "markdown"] {
+            let rel = "Child folder/A note.$ext"
+            put(root, rel, "selected")?
+            let shell = vault.work.tidy(std.sys.Fs.resolve("$root/$rel")?)
+            let (vault_dir, selected) = vault.work.launch_target(shell)
+            assert vault_dir == vault.work.tidy(std.sys.Fs.resolve(root)?)
+            assert selected == rel
+        }
+    }
+}
