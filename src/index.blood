@@ -78,16 +78,16 @@ pub fn Note.new(path: str, move text: str) -> Note {
 
 /// Link targets compare folded, with `/` separators and no leading `./` or `/`.
 priv fn link_key(target: str) -> str {
-    let k = std.text.replace_ascii_byte(vault.scan.fold(target), '\\', '/')
+    let k = std.text.replace_ascii_byte(std.text.lower(target), '\\', '/')
     let start: u64 = 0
     if k.starts_with("./") { start = 2 } else if k.starts_with("/") { start = 1 }
     k[start..k.len()].clone()
 }
 
 /// Path order without the extension, so "Plan" comes before "Plan B".
-priv fn order(a: str, b: str) -> std.Ordering { bare(a).cmp(bare(b)) }
+priv fn order(a: str, b: str) -> std.Ordering { if bare(a) == bare(b) { a.len().cmp(b.len()) } else { bare(a).cmp(bare(b)) } }
 
-priv fn bare(path: str) -> str { if path.ends_with(".md") { path[0..path.len() - 3].clone() } else { path.clone() } }
+priv fn bare(path: str) -> str { vault.path.without_extension(path) }
 
 pub fn build(move notes: Vec<Note>, move folders: Vec<str>) -> Index {
     notes.sort_by { a, b => order(a.path_fold, b.path_fold) }
@@ -108,10 +108,10 @@ pub fn Index.relink(mut ix: Index) {
     // Backwards, so each chain runs in path order.
     for back in 0..n {
         let i = n - 1 - back
-        let key = ix.notes[i].name_fold.clone()
+        let key = std.text.lower(ix.notes[i].name)
         next[i] = names.lookup(key) ?? NONE
         names.insert(move key, i.to_u32())
-        for a in ix.notes[i].aliases { alias.insert(vault.scan.fold(a), i.to_u32()) }
+        for a in ix.notes[i].aliases { alias.insert(std.text.lower(a), i.to_u32()) }
     }
     ix.names = move names
     ix.alias = move alias
@@ -149,15 +149,29 @@ priv fn Index.count_tags(mut ix: Index) {
 /// Only indexed notes can come back, so a link can never name a file outside the vault.
 priv fn Index.find_key(ix: Index, key: str, from: u32) -> Option<u32> {
     if key.is_empty() { return if from == NONE { .None } else { .Some(from) } }
+    if key.starts_with("../") {
+        if from == NONE { return .None }
+        let full = vault.path.relative(vault.path.folder(ix.notes[from.to_u64()].path), key)?
+        if full.ends_with(".markdown") { return ix.find_path(full) }
+        if ix.find_path("$full.md") is .Some(id) { return .Some(id) }
+        return ix.find_path("$full.markdown")
+    }
+    if key.ends_with(".markdown") {
+        if from != NONE {
+            let folder = vault.path.folder(ix.notes[from.to_u64()].path)
+            if !folder.is_empty() && ix.find_path("$folder/$key") is .Some(id) { return .Some(id) }
+        }
+        if ix.find_path(key) is .Some(id) { return .Some(id) }
+    }
     let slash = std.text.rfind(key, "/") catch { NotFound {} => std.u64.MAX }
     let base: str = if slash == std.u64.MAX { key.clone() } else { key[slash + 1..key.len()].clone() }
-    let home: str = if from == NONE { "" } else { vault.path.folder(ix.notes[from.to_u64()].path_fold) }
+    let home: str = if from == NONE { "" } else { std.text.lower(vault.path.folder(ix.notes[from.to_u64()].path)) }
     let best = NONE
     let best_len = std.u64.MAX
     let at = ix.names.lookup(base) ?? NONE
     while at != NONE {
-        let p = ix.notes[at.to_u64()].path_fold
-        let stem_end = p.len() - 3
+        let p = std.text.lower(ix.notes[at.to_u64()].path)
+        let stem_end = p.len() - vault.path.extension_len(p)
         let fits = slash == std.u64.MAX || (stem_end >= key.len() && p.is_char_boundary(stem_end - key.len())
             && p[stem_end - key.len()..stem_end] == key
             && (stem_end == key.len() || p.byte(stem_end - key.len() - 1) == '/'))
@@ -177,15 +191,15 @@ pub fn Index.resolve(ix: Index, target: str, from: u32) -> Option<u32> {
 }
 
 pub fn Index.find_path(ix: Index, path: str) -> Option<u32> {
-    let key = vault.scan.fold(path)
-    let at = ix.names.lookup(vault.scan.fold(vault.path.stem(path))) ?? NONE
+    let key = std.text.lower(path)
+    let at = ix.names.lookup(std.text.lower(vault.path.stem(path))) ?? NONE
     while at != NONE {
         if ix.notes[at.to_u64()].path == path { return .Some(at) }
         at = ix.next[at.to_u64()]
     }
-    at = ix.names.lookup(vault.scan.fold(vault.path.stem(path))) ?? NONE
+    at = ix.names.lookup(std.text.lower(vault.path.stem(path))) ?? NONE
     while at != NONE {
-        if ix.notes[at.to_u64()].path_fold == key { return .Some(at) }
+        if std.text.lower(ix.notes[at.to_u64()].path) == key { return .Some(at) }
         at = ix.next[at.to_u64()]
     }
     .None
@@ -206,7 +220,7 @@ pub fn Index.backlinks(ix: Index, id: u32) -> Vec<Back> {
 /// Adds or replaces the note at `path`.
 pub fn Index.put(mut ix: Index, path: str, move text: str) {
     let fresh = Note.new(path, move text)
-    if ix.find_path(path) is .Some(id) {
+    if ix.find_path(path) is .Some(id) && ix.notes[id.to_u64()].path == path {
         let i = id.to_u64()
         let same_alias = ix.notes[i].aliases == fresh.aliases
         fresh.path = ix.notes[i].path.clone()
@@ -252,38 +266,4 @@ pub fn line_at(text: str, line: u32) -> str {
     }
     let end = std.bytes.find_byte(text, at, n, '\n')
     text[at..end].trim()
-}
-
-/// Rewrites every link in `text` that resolves to `id` so it names `renamed` instead. Headings
-/// and aliases stay. Returns the new text and how many links changed.
-pub fn Index.retarget(ix: Index, from: u32, id: u32, new_path: str) -> (str, u64) {
-    let text = ix.notes[from.to_u64()].text
-    let bare = vault.path.stem(new_path)
-    let full: str = new_path[0..new_path.len() - 3].clone()
-    let out = ""
-    let changed: u64 = 0
-    let kept: u64 = 0
-    let i: u64 = 0
-    let n = text.len()
-    while i + 1 < n {
-        i = std.bytes.find(text, i, n, "[[")
-        if i >= n { break }
-        let stop = vault.scan.wikilink_end(text, i)
-        if stop == 0 { i += 2; continue }
-        let inner: str = text[i + 2..stop - 2].clone()
-        let target = vault.scan.link_target(inner)
-        if !target.is_empty() && ix.resolve(target, from) == .Some(id) {
-            let lead: u64 = inner.find(target) ?? 0
-            let past = lead + target.len()
-            if past + 3 <= inner.len() && vault.path.is_markdown(inner[lead..past + 3].clone()) { past += 3 }
-            out.push(text[kept..i + 2])
-            out.push(if target.contains("/") { full } else { bare })
-            out.push(inner[past..inner.len()])
-            kept = stop - 2
-            changed += 1
-        }
-        i = stop
-    }
-    out.push(text[kept..n])
-    (out, changed)
 }
