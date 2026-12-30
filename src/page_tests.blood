@@ -222,3 +222,29 @@ test "an embedded page can point back without expanding forever or editing the p
         for t in p.targets { assert !(t is .Task(_)) }
     }
 }
+
+test "reading omits hidden comments" { assert !lay("a %%hidden%% b", 600.0).text.contains("hidden") }
+test "reading removes highlight delimiters" { assert !lay("a ==mark== b", 600.0).text.contains("==") }
+test "reading renders footnote references" { assert !lay("text[^1]\n\n[^1]: the note", 600.0).text.contains("[^1]") }
+test "block IDs stay out of reading text" { assert !lay("para text ^abc123", 600.0).text.contains("^abc123") }
+test "long wrapped words copy without inserted spaces" { assert lay("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", 115.0).text.contains("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz") }
+
+test "reading retains code examples and preserves source offsets after comments" {
+    let text = "a %%one\nsecret%% b\n\n- [ ] test\n\n`%%literal%% ^id`"
+    let p = lay(text, 600.0)
+    assert !p.text.contains("secret") && p.text.contains("%%literal%% ^id")
+    assert p.targets[0] == .Task(text.find("[ ]") ?? 0)
+    let mark = lay("==important==", 600.0)
+    assert mark.lines[0].segs[0].look.highlighted
+    let notes = lay("a[^1]\n\n[^1]: body", 600.0)
+    assert notes.text.contains("[1]") && notes.text.contains("body")
+}
+
+test "an embedded heading excludes surrounding sections" {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        let ix = vault.index.build([vault.index.Note.new("A.md", ""), vault.index.Note.new("B.md", "# One\ninclude\n# Two\nexclude")], [])
+        let p = vault.page.render("![[B#One]]", 600.0, mut fonts, { _ => true }, { _ => .None }, ix, "", 0, 0)
+        assert p.text.contains("include") && !p.text.contains("exclude")
+    }
+}

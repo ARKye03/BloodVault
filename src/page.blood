@@ -41,10 +41,12 @@ pub struct Look {
     /// Index into `Page.targets`, or `NO_LINK`.
     pub link: u32 = NO_LINK
     pub chip: bool = false
+    pub highlighted: bool = false
     pub strike: bool = false
 }
 
 pub struct Seg {
+    pub joined: bool = false
     pub x: f32
     pub y: f32
     pub w: f32
@@ -101,12 +103,13 @@ pub struct Line {
 @derive(Eq, Show)
 pub enum Target {
     Note { name: str }
+    Anchor { name: str, part: str }
     Web { url: str }
     Tag { name: str }
     /// The `[` of a task box, as a byte offset in the note.
     Task { at: u64 }
     Result { path: str }
-    Tick { path: str, line: u32, text: str }
+    Tick { path: str, line: u32, text: str, done: bool }
 }
 
 pub struct Page {
@@ -275,7 +278,9 @@ priv fn wrap(pieces: Vec<Piece>, width: f32, mut fonts: Fonts) -> Vec<Vec<Seg>> 
                 let w = fonts.advance(d.c, pieces[a.piece].look.face, pieces[a.piece].look.size)
                 if x > 0.0 && x + w > width {
                     if at > from { row.push(Atom { piece: a.piece, start: from, end: at, space: false, hard: false, w: 0.0 }) }
-                    rows.push(set_row(pieces, row, mut fonts))
+                    let split = set_row(pieces, row, mut fonts)
+                    if !split.is_empty() { split[0].joined = true }
+                    rows.push(move split)
                     row.clear()
                     x = 0.0
                     from = at
@@ -330,7 +335,7 @@ priv fn Flow.push(mut f: Flow, kind: Kind, h: f32, move segs: Vec<Seg>, soft: bo
         f.page.text.push(segs[i].text)
         edge = segs[i].x + segs[i].w
     }
-    f.page.text.push(if soft { " " } else { "\n" })
+    if !soft || segs.is_empty() || !segs[0].joined { f.page.text.push(if soft { " " } else { "\n" }) }
     let mark = std.mem.replace(mut f.mark, .None)
     f.page.lines.push(Line { y: f.page.h, h, x: f.left, w: f.right - f.left, kind, src: f.src, at: start, bars: f.bars.clone(), mark: move mark, segs: move segs })
     f.page.h += h
@@ -384,17 +389,12 @@ priv fn formulas(text: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let n = text.len()
     let at: u64 = 0
-    let fenced = false
+    let fence = vault.scan.Fence {}
     while at < n {
         let end = std.bytes.find_byte(text, at, n, '\n')
         let first = at
         while first < end && (text.byte(first) == ' ' || text.byte(first) == '>') { first += 1 }
-        if std.text.matches_at(text, first, "```") || std.text.matches_at(text, first, "~~~") {
-            fenced = !fenced
-            at = end + 1
-            continue
-        }
-        if fenced { at = end + 1; continue }
+        if fence.consume(text, first, end) { at = end + 1; continue }
         let i = at
         while i < end {
             let c = text.byte(i)
@@ -583,7 +583,11 @@ priv fn Spans.wiki(mut s: Spans, inner: str, mut targets: Vec<Target>, known: |s
     let name = vault.scan.link_target(inner)
     let label = vault.scan.link_label(inner)
     let look = s.look()
-    if is_image(name) || name.is_empty() {
+    let part = vault.refs.fragment(inner)
+    if !part.is_empty() && !is_image(name) {
+        look.ink = .Link
+        look.link = add_target(mut targets, .Anchor { name, part })
+    } else if is_image(name) || name.is_empty() {
         look.ink = .Muted
     } else {
         look.ink = if known(name) { .Link } else { .Missing }
@@ -610,6 +614,18 @@ priv fn Spans.plain(mut s: Spans, text: str, inner: Vec<str>, mut targets: Vec<T
     let n = text.len()
     while i < n {
         let b = text.byte(i)
+        if b == '=' && i + 1 < n && text.byte(i + 1) == '=' {
+            let end = std.bytes.find(text, i + 2, n, "==")
+            if end > i + 2 && end < n {
+                s.add(text[from..i].clone(), s.look())
+                let mark = s.look()
+                mark.highlighted = true
+                s.add(text[i + 2..end].clone(), mark)
+                i = end + 2
+                from = i
+                continue
+            }
+        }
         if b == 0x1A && hidden(text, i, inner) is .Some((k, end)) {
             if inner[k].starts_with("\u{3}") {
                 s.add(text[from..i].clone(), s.look())
@@ -684,7 +700,12 @@ priv fn Spans.on(mut s: Spans, ev: md.Inline, inner: Vec<str>, mut targets: Vec<
             let raw = std.text.from_utf8_lossy(dest)
             // Anything that is neither a web page nor a note of this vault stays plain text.
             if vault.path.is_web_url(raw) { s.link = add_target(mut targets, .Web(move raw)) }
-            else if vault.scan.note_dest(raw) is .Some(name) { s.link = add_target(mut targets, .Note(move name)) }
+            else if raw.starts_with("#") || vault.scan.note_dest(raw).is_some() {
+                let name = vault.scan.note_dest(raw) ?? ""
+                let part = vault.scan.percent_decode(vault.refs.fragment(raw))
+                if part.is_empty() { s.link = add_target(mut targets, .Note(move name)) }
+                else { s.link = add_target(mut targets, .Anchor { name, part }) }
+            }
         }
         .EndLink => s.link = NO_LINK
         .Image { dest, title: _, safe: _ } => {
@@ -939,7 +960,8 @@ pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, sho
     let f = Flow { right: width }
     let base = vault.scan.body_start(text)
     if base > 0 { f.props(text, mut fonts) }
-    let (body, inner) = mask(text[base..text.len()].clone())
+    let (visible, notes) = vault.reading.visible(text[base..text.len()].clone())
+    let (body, inner) = mask(visible)
     let depth: u64 = 0
     md.parse_events(body, .Gfm) { batch, mut inl =>
         for i in 0..batch.events.len() {
@@ -1005,10 +1027,10 @@ pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, sho
                     let data = span.slice(batch.text)
                     if origin != vault.index.NONE && f.mark == .None && data.len() >= 4 && data[0] == '!' {
                         let raw = std.text.from_utf8_lossy(data).trim()
-                        if raw.len() > 1 && hidden(raw, 1, inner) is .Some((k, end)) && end == raw.len() && !inner[k].contains("#") {
+                        if raw.len() > 1 && hidden(raw, 1, inner) is .Some((k, end)) && end == raw.len() {
                             let name = vault.scan.link_target(inner[k])
                             if ix.resolve(name, origin) is .Some(id) && id != origin {
-                                f.embed(ix, id, today, skipped, mut fonts)
+                                f.embed(ix, id, vault.refs.fragment(inner[k]), today, skipped, mut fonts)
                                 continue
                             }
                         }
@@ -1102,6 +1124,14 @@ pub fn render(text: str, width: f32, mut fonts: Fonts, known: |str| -> bool, sho
                     f.gap = 14.0
                 }
             }
+        }
+    }
+    if !notes.is_empty() {
+        f.src = text.len()
+        f.want(22.0)
+        for (label, value) in notes {
+            f.text([Piece { text: "[$label] ", look: Look { face: SEMIBOLD, size: CELL_PT } },
+                    Piece { text: value.clone(), look: Look { size: CELL_PT } }], BODY_H, CELL_PT, mut fonts)
         }
     }
     for i in 0..f.page.lines.len() {
@@ -1207,7 +1237,7 @@ priv fn Flow.results(mut f: Flow, ix: vault.index.Index, q: vault.dql.Results, m
             let x = f.left
             f.left += STEP
             if !r.task.is_empty() {
-                let tick = add_target(mut f.page.targets, .Tick { path: note.path.clone(), line: r.line, text: r.task.clone() })
+                let tick = add_target(mut f.page.targets, .Tick { path: note.path.clone(), line: r.line, text: r.task.clone(), done: !r.done })
                 f.mark = .Task { x, done: r.done, link: tick }
                 pieces.push(Piece { text: vault.tasks.shown(r.task), look: Look { ink: if r.done { .Muted } else { .Body } } })
                 pieces.push(Piece { text: "   ${note.name}", look: jump })
@@ -1219,13 +1249,16 @@ priv fn Flow.results(mut f: Flow, ix: vault.index.Index, q: vault.dql.Results, m
 }
 
 /// Expand one level. Keep the host's source coordinates and rebase child links.
-priv fn Flow.embed(mut f: Flow, ix: vault.index.Index, id: u32, today: str, skipped: u64, mut fonts: Fonts) needs { Metrics } {
+priv fn Flow.embed(mut f: Flow, ix: vault.index.Index, id: u32, part: str, today: str, skipped: u64, mut fonts: Fonts) needs { Metrics } {
     let note = ix.notes[id.to_u64()]
-    let text = note.text.replace("\r\n", "\n")
+    let source = note.text.replace("\r\n", "\n")
+    let span = vault.refs.locate(source, part) ?? { f.text([Piece { text: "Missing section: $part", look: Look { ink: .Missing } }], BODY_H, BODY_PT, mut fonts); return }
+    let text = if part.is_empty() { source.clone() } else { source[span.start..span.end].clone() }
+    let offset: u32 = if part.is_empty() { 0 } else { std.bytes.count_byte(source[0..span.start], '\n').to_u32() }
     let left = f.left
     f.bars.push(left + 2.0)
     f.left += 18.0
-    let link = add_target(mut f.page.targets, .Result(note.path.clone()))
+    let link = add_target(mut f.page.targets, if part.is_empty() { .Result(note.path.clone()) } else { .Anchor { name: note.path.clone(), part: part.clone() } })
     f.text([Piece { text: note.name.clone(), look: Look { ink: .Link, link, face: SEMIBOLD } }], BODY_H, BODY_PT, mut fonts)
     let child = render(text, f.right - f.left, mut fonts, { name => ix.resolve(name, id) is .Some(_) }, { _ => .None }, ix, today, skipped)
     let base = f.page.targets.len().to_u32()
@@ -1237,10 +1270,13 @@ priv fn Flow.embed(mut f: Flow, ix: vault.index.Index, id: u32, today: str, skip
             .Task(at) => {
                 let mapped = Target.Result(note.path.clone())
                 for task in tasks {
-                    if task.at == at { mapped = .Tick { path: note.path.clone(), line: task.line, text: task.text.clone() }; break }
+                    if task.at == at { mapped = .Tick { path: note.path.clone(), line: task.line + offset, text: task.text.clone(), done: !task.done }; break }
                 }
                 f.page.targets.push(move mapped)
             }
+            .Anchor { name, part: fragment } => if ix.resolve(name, id) is .Some(other) {
+                f.page.targets.push(.Anchor { name: ix.notes[other.to_u64()].path.clone(), part: fragment })
+            } else { f.page.targets.push(.Anchor { name, part: fragment }) }
             .Note(name) => if ix.resolve(name, id) is .Some(other) { f.page.targets.push(.Result(ix.notes[other.to_u64()].path.clone())) }
                 else { f.page.targets.push(.Note(move name)) }
             other => f.page.targets.push(move other)
