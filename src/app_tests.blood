@@ -716,3 +716,294 @@ test "folder changes refuse escapes and collisions, retarget tabs and keep files
         assert s.tab_of("Books/Plan.md") is .None
     }
 }
+
+test "precomposed Romanian search agrees with combining marks" {
+    assert vault.scan.fold("Încăpere") == vault.scan.fold("Încăpere")
+}
+
+test "renames update Markdown and wiki links but skip inline code" {
+    let ix = vault.index.build([vault.index.Note.new("A.md", "[[Old]] [text](Old.md) `[[Old]]`"), vault.index.Note.new("Old.md", "")], [])
+    let (result, _) = ix.retarget(0, 1, "New.md")
+    assert result == "[[New]] [text](New.md) `[[Old]]`"
+}
+
+test "put keeps differently accented filenames distinct" {
+    let ix = vault.index.build([vault.index.Note.new("resume.md", "one")], [])
+    ix.put("résumé.md", "two")
+    assert ix.len() == 2
+    assert ix.resolve("résumé", vault.index.NONE) == ix.find_path("résumé.md")
+    assert ix.resolve("resume", vault.index.NONE) == ix.find_path("resume.md")
+    assert ix.find_path("resume.md") != ix.find_path("résumé.md")
+}
+
+test "the scanner recognizes frontmatter after a UTF-8 BOM" {
+    assert vault.scan.facts("﻿---\ntags: withbom\n---\nbody").tags.len() == 1
+}
+
+test "shorter fences do not close a code block" {
+    assert vault.scan.facts("````\n```\n#infence\n```\n````\n").tags.len() == 0
+}
+
+test "a task marker does not duplicate the following link" {
+    assert vault.scan.facts("- [ ] see [a](b.md)").links.len() == 1
+}
+
+test "a Markdown title is not part of the destination" {
+    assert vault.scan.facts("[a](b.md \"title\")").links.len() == 1
+}
+
+test "matching after a combining mark preserves the preceding letter" {
+    assert vault.search.find_in_line("cafés", "s") == .Some((6, 7))
+}
+
+test "the next list number growing a digit does not erase the current item" {
+    let b = vault.edit.Buffer.new("9. A")
+    b.place(4, false)
+    b.newline()
+    assert b.text == "9. A\n10. "
+}
+
+test "turning a link into a task keeps a one-letter label" {
+    let b = vault.edit.Buffer.new("- [A](A.md)")
+    b.toggle_task()
+    assert b.text == "- [ ] [A](A.md)"
+}
+
+test "replacement never reuses another document’s offsets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bvcheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Home.md", "aaaa cat aaaa cat")?
+        put(root, "B.md", "Important text that has nothing to replace.\n")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Replace)
+        send(mut s, .FindText("cat"))
+        send(mut s, .ReplaceText("DOG"))
+        assert found(s).1 == 2
+        send(mut s, .Open { path: "B.md", fresh: false, line: .None })
+        send(mut s, .ReplaceAll)
+        send(mut s, .Save)
+        assert get(root, "B.md")? == "Important text that has nothing to replace.\n"
+        put(root, "Tiny.md", "Hi")?
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        assert found(s).1 == 2
+        send(mut s, .Open { path: "Tiny.md", fresh: false, line: .None })
+        assert found(s).1 == 0
+        send(mut s, .ReplaceOne)
+        send(mut s, .ReplaceAll)
+        send(mut s, .Save)
+        assert get(root, "Tiny.md")? == "Hi"
+    }
+}
+
+test "a stale task click does not undo an external check" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bvcheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "todo.md", "- [ ] water the plants\n")?
+        let s = start(root)?
+        send(mut s, .ToggleTasks)
+        let at: u64 = 0
+        if s.tasks is .Some(b) { for i in 0..b.rows.len() { if b.rows[i].text == "water the plants" { at = i } } }
+        put(root, "todo.md", "- [x] water the plants\n")?
+        send(mut s, .TaskTick(at))
+        assert get(root, "todo.md")? == "- [x] water the plants\n"
+    }
+}
+
+test "deleting after a conflict preserves the unsaved draft" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bvcheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("draft ")))
+        put(root, "Home.md", "external")?
+        send(mut s, .Delete)
+        send(mut s, .Answer(.Delete))
+        assert !s.tabs.is_empty() && s.tabs[s.active].buf.text.contains("draft")
+    }
+}
+
+test "a heading link opens at the requested paragraph" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bvcheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let content = ""
+        for _ in 0..200 { content.push("Paragraph.\n\n") }
+        content.push("# Far\n")
+        put(root, "Home.md", "[[B#Far]]")?
+        put(root, "B.md", content)?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Open { path: "Home.md", fresh: false, line: .None })
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "B.md"
+        assert s.tabs[s.active].read_y > 0.0
+    }
+}
+
+test "session includes the active reading position" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bvcheck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = start(tmp.path().clone())?
+        s.h = 100.0
+        send(mut s, .Open { path: "work/Plan.md", fresh: false, line: .None })
+        s.tabs[s.active].read_y = 40.0
+        assert s.session().contains("@\t40\twork/Plan.md")
+    }
+}
+
+test "a rename chooses the full path when a short name would change the target" {
+    let ix = vault.index.build([vault.index.Note.new("B.md", "other"), vault.index.Note.new("C.md", "[[A]]"), vault.index.Note.new("sub/A.md", "")], [])
+    assert ix.retarget(1, 2, "sub/B.md").0 == "[[sub/B]]"
+}
+
+test "relative Markdown destinations remain inside the vault" {
+    let ix = vault.index.build([vault.index.Note.new("b.md", ""), vault.index.Note.new("sub/a.md", "[x](../b.md)\n[y](../b.md \"title\")\n[z](<../b.md>)\n- [ ] [w](b.md)")], [])
+    assert ix.backlinks(0).len() == 4
+    assert ix.resolve("../../b", 1).is_none()
+    assert ix.resolve("../b", 0).is_none()
+}
+
+test "a heading path selects only the matching subsection" {
+    let text = "# A\n## Sub\nfirst\n# B\n## Sub\nsecond\n"
+    assert vault.refs.locate(text, "B#Sub") is .Some(span) && text[span.start..span.end].contains("second") && !text[span.start..span.end].contains("first")
+    assert vault.refs.locate(text, "A#Missing").is_none()
+}
+
+test "code fences agree between indexing and task lists" {
+    let text = "~~~~\n~~~\n- [ ] example\n~~~~bad\n#inside\n~~~~\n- [ ] outside\n#outside"
+    assert vault.tasks.of(text).len() == 1
+    assert vault.scan.facts(text).tags == ["outside"]
+}
+
+test "a folder move preserves escaped examples, title, fragments and encoding" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        put(root, "Links.md", "[plan](work/Plan.md \"title\") \\[plan](work/Plan.md) [[work/Plan#Top|see]]")?
+        send(mut s, .Refresh)
+        send(mut s, .FolderEdit("work"))
+        send(mut s, .FolderName("Old notes"))
+        send(mut s, .FolderOk)
+        assert get(root, "Links.md")? == "[plan](Old%20notes/Plan.md \"title\") \\[plan](work/Plan.md) [[Old notes/Plan#Top|see]]"
+    }
+}
+
+test "note recovery opens a separate copy without changing the original" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        let before = get(root, "Home.md")?
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("new ")))
+        send(mut s, .Save)
+        send(mut s, .Commands)
+        send(mut s, .Query("Recover a previous"))
+        send(mut s, .PickHere(false))
+        assert s.menu == "Recover a copy" && !s.actions.is_empty()
+        send(mut s, .PickHere(false))
+        assert on(s) != "Home.md" && get(root, on(s))? == before
+        assert get(root, "Home.md")? == "new $before"
+        let slot = vault.history.slot()
+        assert vault.history.list(root, "Home.md", slot + 2016).is_empty()
+    }
+}
+
+test "outline searches the active buffer and jumps to a heading" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("# Intro\n\n## Second\n\n")))
+        send(mut s, .Commands)
+        send(mut s, .Query("Outline"))
+        send(mut s, .PickHere(false))
+        assert s.actions.len() == 3
+        send(mut s, .Query("Second"))
+        assert s.actions.len() == 1
+        send(mut s, .PickHere(false))
+        assert s.tabs[s.active].buf.caret == 9
+    }
+}
+
+test "pasting an image writes a new attachment and inserts the local link" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let s = start(root)?
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        put(root, ".obsidian/app.json", "{\"attachmentFolderPath\":\"assets\"}")?
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png.clone()))
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Paste))
+        assert s.files.len() == 1
+        let file = s.files[0].clone()
+        assert file.starts_with("assets/") && s.tabs[s.active].buf.text.starts_with("![[$file]]")
+        assert std.sys.Fs.read_regular_bounded("$root/$file", 1000)?.view_of() == png.view_of()
+        send(mut s, .Edit(.Undo))
+        assert !s.tabs[s.active].buf.text.contains(file)
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.None)
+    }
+}
+
+test "opening a note selects it inside the nearest vault and keeps its extension" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, ".obsidian/appearance.json", "{\"enabledCssSnippets\":[\"aeros-editorial\"]}")?
+        put(root, "Home.md", "# Home")?
+        put(root, "01 Work/An idea.md", "Short")?
+        put(root, "01 Work/An idea.markdown", "Long")?
+        let s = vault.app.State.new()
+        let file = std.path.join(std.path.join(root, "01 Work"), "An idea.markdown")
+        s.jobs.push(.Load(file))
+        let _ = vault.work.run(mut s, 0)
+        assert s.editorial && s.ix.len() == 3
+        assert on(s) == "01 Work/An idea.markdown"
+        assert s.ix.resolve("01 Work/An idea.markdown", vault.index.NONE) == s.ix.find_path("01 Work/An idea.markdown")
+        assert s.ix.resolve("01 Work/An idea", vault.index.NONE) == s.ix.find_path("01 Work/An idea.md")
+        send(mut s, .SetMode(.Write))
+        send(mut s, .Edit(.Insert("Saved ")))
+        send(mut s, .Save)
+        assert get(root, "01 Work/An idea.markdown")? == "Saved Long"
+        assert get(root, "01 Work/An idea.md")? == "Short"
+    }
+}
+
+test "a loose note opens from its parent and a directory with a suffix stays a directory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "Loose.md/Home.md", "Default")?
+        put(root, "Loose.md/Other.MD", "Selected")?
+        let folder = std.path.join(root, "Loose.md")
+        let (_, name) = vault.work.launch_target(folder)
+        assert name.is_empty()
+        let s = vault.app.State.new()
+        s.jobs.push(.Load(std.path.join(folder, "Other.MD")))
+        let _ = vault.work.run(mut s, 0)
+        assert !s.editorial && on(s) == "Other.MD"
+    }
+}

@@ -4,6 +4,7 @@ namespace vault.view
 /// The colours of the theme in use.
 @derive(Copy)
 priv struct Look {
+    editorial: bool = false
     light: bool
     back: u32
     page: u32
@@ -30,7 +31,18 @@ priv struct Look {
     wash: u32
 }
 
-priv fn look_of(light: bool) -> Look {
+priv fn look_of(light: bool, editorial: bool) -> Look {
+    if editorial && !light {
+        return Look {
+            light: false, editorial: true
+            back: 0x101216, page: 0x0b0c0e, surface: 0x111317, raised: 0x171a21
+            line: 0x22252d, text: 0xf2f0ea, soft: 0xb7b5ae, muted: 0x9b9a94
+            red: 0xe5a435, link: 0xf2bc5a, code_back: 0x111317, body: 0xdad7cf
+            strong: 0xf6f4ee, missing: 0xc87a4b, code: 0xebc275, rule: 0x22252d
+            frame: 0x30343e, boxed: 0x686863, dot: 0x9b9a94, orphan: 0x686863
+            edge: 0x30343e, foot: 0x101216, wash: 0xf2f0ea
+        }
+    }
     if light {
         Look {
             light: true
@@ -174,7 +186,7 @@ priv fn track(th: Look, mut v: ui.View<vault.app.Msg>, key: str, area: vault.app
 }
 
 pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
-    let th = look_of(s.light)
+    let th = look_of(s.light, s.editorial)
     let base = v.style(ui.Style { bg: .Some(rgb(th.page)), font: ui.Font.sized(13.0, 0), color: .Some(rgb(th.text)) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -265,7 +277,7 @@ priv fn welcome(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     let title = v.style(ui.Style { font: ui.Font.sized(24.0, 2), color: .Some(rgb(th.text)) })
     let text = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(rgb(th.muted)) })
     let button = v.style(ui.Style {
-        radius: 8.0, bg: .Some(rgb(th.red)), hover_bg: .Some(rgb(0xf04a4d)), pressed_bg: .Some(rgb(0xc92f32))
+        radius: 8.0, bg: .Some(rgb(th.red)), hover_bg: .Some(rgb(if th.editorial { 0xf2bc5a } else { 0xf04a4d })), pressed_bg: .Some(rgb(if th.editorial { 0xd4a046 } else { 0xc92f32 }))
         color: .Some(rgb(0xffffff)), font: ui.Font.aligned(14.0, 1, .Center)
     })
     v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
@@ -364,6 +376,17 @@ priv fn tag_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: 
     v.on_click(.Filter(s.ix.tags[i].name.clone()))
 }
 
+priv const BRANCH_COLORS: [u32; 9] = [
+    0xe5a435, 0x6fb882, 0x4fa8b8, 0x6292d1, 0xd97c54, 0xd4b46a, 0x54b86e, 0xdfdbd0, 0xc87a4b,
+]
+
+priv fn branch_color(path: str) -> u32 {
+    if path.len() >= 3 && path.byte(0) == '0' && path.byte(1) >= '0' && path.byte(1) <= '8' && path.byte(2) == ' ' {
+        return BRANCH_COLORS[(path.byte(1) - '0').to_u64()]
+    }
+    0x30343e
+}
+
 priv fn tree_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i: u64) {
     if i >= s.tree.len() { return }
     let w = vault.app.SIDE_W - 10.0
@@ -372,8 +395,14 @@ priv fn tree_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i:
             let x = 14.0 + std.num.min(depth, 8).to_f32() * 14.0
             let style = v.style(press(th, 0.0))
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), align: .Center, pad: ui.Insets { left: x - 3.0 }, style }) { mut v =>
-                let name = fit(mut v, vault.path.file_name(path), w - x - 30.0, 13.0, 1)
-                put(mut v, name, x + 18.0, 14.0, w - x - 30.0, 13.0, 1, th.soft)
+                if th.editorial {
+                    fill(mut v, 5.0, 2.0, w - 10.0, vault.app.TREE_H - 4.0, rgb(0x161920), 6.0)
+                    fill(mut v, 5.0, 3.0, 3.0, vault.app.TREE_H - 6.0, rgb(branch_color(path)), 1.5)
+                }
+                let size: f32 = if th.editorial { 12.5 } else { 13.0 }
+                let face: u8 = if th.editorial { vault.page.BOLD } else { 1 }
+                let name = fit(mut v, vault.path.file_name(path), w - x - 30.0, size, face)
+                put(mut v, name, x + 18.0, 14.0, w - x - 30.0, size, face, if th.editorial { 0xe6e3db } else { th.soft })
                 icon(th, mut v, "i", if open { .Down } else { .Right }, th.muted)
             }
             v.on_click(.Fold(path.clone()))
@@ -767,7 +796,7 @@ priv fn ink_of(th: Look, ink: vault.page.Ink) -> u32 {
         .Muted => th.muted
         .Link => th.link
         .Missing => th.missing
-        .Tag => th.link
+        .Tag => if th.editorial { 0xebc275 } else { th.link }
         .Code => th.code
         .Accent => th.red
         .Keyword => if th.light { 0xb3262d } else { 0xff7b72 }
@@ -844,13 +873,16 @@ priv fn page_line(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, t
             _ => {}
         }
         for g in l.segs {
+            if g.look.highlighted { fill(mut v, x + g.x - 1.0, g.y, g.w + 2.0, g.look.size * 1.4, tint(th, 0xe7b733, 0.38), 2.0) }
             if g.look.chip { fill(mut v, x + g.x - 4.0, g.y - 1.0, g.w + 8.0, g.look.size * 1.4, rgb(th.raised), 4.0) }
         }
         let (a, z) = s.tabs[tab].picked_range()
         if z > a { page_picked(th, mut v, l, x, a, z) }
         if s.find is .Some(f) && s.tabs[tab].mode == .Read { page_hits(th, f, mut v, l, x) }
         for g in l.segs {
-            let color = rgb(ink_of(th, g.look.ink))
+            let color = rgb(if th.editorial && g.look.ink == .Strong && g.look.size == 18.5 { th.red }
+                else if th.editorial && g.look.ink == .Strong && g.look.size == 22.0 { 0xf0ede5 }
+                else { ink_of(th, g.look.ink) })
             let _ = v.paint_text(g.text, ui.PaintText { at: ui.Rect.new(x + g.x, g.y, g.w + 8.0, g.look.size * 1.4), color, font: ui.Font.sized(g.look.size, g.look.face) })
             if g.look.link != vault.page.NO_LINK && g.look.ink != .Tag {
                 fill(mut v, x + g.x, g.y + g.look.size * 1.3, g.w, 1.0, tint(th, ink_of(th, g.look.ink), 0.6))
@@ -1622,7 +1654,7 @@ priv fn palette(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         let style = card(th, mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, style }) { mut v =>
             let plain = v.style(ui.Style { overlay: true, bg: .Some(rgb(th.surface)), color: .Some(rgb(th.text)), caret_ink: .Some(rgb(th.red)), pad: ui.Insets.xy(18.0, 12.0), font: ui.Font.sized(16.0, 0) })
-            v.field("query", if s.commanding { "Run a command" } else if s.inserting { "Search templates" } else { "Search names, text, #tags or use LIST, TABLE, TASK" }, query,ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
+            v.field("query", if s.commanding && !s.menu.is_empty() { s.menu.clone() } else if s.commanding { "Run a command" } else if s.inserting { "Search templates" } else { "Search names, text, #tags or use LIST, TABLE, TASK" }, query,ui.FieldSpec { w: .Fill, h: fixed(50.0), style: plain }, { move t => .Query(t) })
             v.on_key(.Down, ui.Mods {}, .Step(1))
             v.on_key(.Up, ui.Mods {}, .Step(-1))
             v.on_key(.PageDown, ui.Mods {}, .Step(8))
@@ -1852,7 +1884,7 @@ priv fn buttons(th: Look, mut v: ui.View<vault.app.Msg>, main: str, move msg: va
     let plain = v.style(ui.Style { overlay: true, font, color: .Some(rgb(th.text)), ..press(th, 7.0, .Some(rgb(th.raised))) })
     let red = v.style(ui.Style {
         overlay: true, font, color: .Some(rgb(0xffffff)), radius: 7.0
-        bg: .Some(rgb(th.red)), hover_bg: .Some(rgb(0xf04a4d)), pressed_bg: .Some(rgb(0xc92f32))
+        bg: .Some(rgb(th.red)), hover_bg: .Some(rgb(if th.editorial { 0xf2bc5a } else { 0xf04a4d })), pressed_bg: .Some(rgb(if th.editorial { 0xd4a046 } else { 0xc92f32 }))
     })
     v.row("buttons", ui.Box { w: .Fill, h: fixed(34.0), gap: 8.0, justify: .End }) { mut v =>
         v.button_box("cancel", "Cancel", fixed(80.0), fixed(34.0), plain, .Answer(.Cancel))

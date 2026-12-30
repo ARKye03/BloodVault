@@ -20,14 +20,20 @@ priv fn config_file() -> str needs { std.sys.Env } {
     if dir.is_empty() { "" } else { std.path.join(std.path.join(dir, "BloodVault"), "last-vault.txt") }
 }
 
-/// The folder open when the app last closed, or empty.
+/// A pinned startup folder takes precedence over the last folder, even after opening a loose file.
 pub fn last_vault() -> str needs { std.sys.Fs, std.sys.Env } {
     let file = config_file()
-    if file.is_empty() { return "" }
+    let dir = std.path.parent(file) ?? return ""
+    let pinned = saved_folder(std.path.join(dir, "default-vault.txt"))
+    if pinned.is_empty() { saved_folder(file) } else { pinned }
+}
+
+priv fn saved_folder(file: str) -> str needs { std.sys.Fs } {
     let data = std.sys.Fs.read_regular_bounded(file, 4096) catch { std.sys.IoError { .. } => return "" }
     let root = std.text.from_utf8_lossy(data.view_of()).trim()
-    let there = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
-    if there { root } else { "" }
+    if root.is_empty() { return "" }
+    let info = std.sys.Fs.stat(root) catch { std.sys.IoError { .. } => return "" }
+    if info.kind is .Dir { root } else { "" }
 }
 
 /// Remembering the folder is a convenience, so failing to is not an error worth a message.
@@ -253,7 +259,16 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             let picked = ui.desktop.open_files(opts) catch { err => { s.say("The folder picker could not open: $err", true); .None } }
             if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
         }
-        .Load(root) => load(mut s, root)
+        .Load(root) => {
+            let (folder, note) = launch_target(root)
+            load(mut s, folder)
+            if !note.is_empty() && s.root == folder {
+                if s.ix.find_path(note) is .Some(id) {
+                    let path = s.ix.notes[id.to_u64()].path.clone()
+                    s.open(path, true, .None, true)
+                } else { s.say("The selected note could not be read", true) }
+            }
+        }
         .Read { path, fresh, line, visit } => {
             let d = vault.disk.open(s.root, path) catch {
                 std.sys.IoError { kind, path: _ } => {
@@ -293,10 +308,15 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         }
         .Picture(path) => picture(mut s, path, host)
         .Refresh => refresh(mut s)
-        .Tick { path, line, text } => tick(mut s, path, line, text)
+        .Tick { path, line, text, done } => tick(mut s, path, line, text, done)
         .Today => if clock(mut s) is .Some(now) { s.today(now) }
         .Insert(path) => if clock(mut s) is .Some(now) { s.insert_template(path, now) }
         .Trash(path) => {
+            if s.tab_of(path) is .Some(i) && (s.tabs[i].dirty || s.tabs[i].held) {
+                s.dialog = .None
+                s.say("Resolve unsaved changes before deleting this note", true)
+                return
+            }
             if vault.disk.trash(s.root, path) is .Some(why) { s.say("Not deleted: $why", true); return }
             s.forget(path)
             s.say("Moved ${vault.path.stem(path)} to ${vault.disk.TRASH}")
@@ -306,7 +326,29 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             ui.desktop.open_url(url) catch { err => s.say("The browser could not open that link: $err", true) }
         }
         .Copy(text) => if !ui.engine.host_clipboard_write(host, text) { s.say("The clipboard is busy, nothing was copied", true) }
-        .Paste => if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
+        .Paste => {
+            let png = ui.desktop.clipboard_read_png() catch { err => {
+                if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
+                else { s.say("Could not read the clipboard: $err", true) }
+                return
+            } }
+            if png is .Some(bytes) && !bytes.is_empty() { paste_picture(mut s, bytes.view_of()) }
+            else if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
+        }
+        .History(path) => {
+            let rows: Vec<vault.app.Action> = []
+            for slot in vault.history.list(s.root, path, vault.history.slot()) {
+                rows.push(vault.app.Action { title: vault.history.label(slot), hint: "Restore as a new note", plugin: "", command: "recover/$slot" })
+            }
+            s.submenu("Recover a copy", move rows)
+        }
+        .Recover { path, slot } => {
+            if vault.history.read(s.root, path, slot) is .Some(text) {
+                let stem = vault.path.without_extension(path)
+                let name = "$stem recovered $slot.md"
+                s.jobs.push(.Create { path: name, text, cursor: .None })
+            } else { s.say("Recovery copy unavailable", true) }
+        }
         .Search => search(mut s)
         .Quit => if s.dirty_tabs() == 0 { s.done = true }
             else if s.dialog is .None { s.dialog = .Unsaved(.None) }
@@ -376,6 +418,28 @@ priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, 
     s.ix_rev += 1
 }
 
+/// A note belongs to the nearest Obsidian vault, or its own directory.
+pub fn launch_target(input: str) -> (str, str) needs { std.sys.Fs } {
+    if !vault.path.is_markdown(input) { return (input.clone(), "") }
+    let info = std.sys.Fs.stat(input) catch { std.sys.IoError { .. } => return (input.clone(), "") }
+    if !(info.kind is .File) { return (input.clone(), "") }
+    let parent = std.path.parent(input) ?? return (input.clone(), "")
+    let folder = parent.clone()
+    let file = vault.path.file_name(std.text.replace_ascii_byte(input, '\\', '/'))
+    let rel = file.clone()
+    while !folder.is_empty() {
+        let marker = std.path.join(folder, ".obsidian")
+        let found = std.sys.Fs.exists(marker) catch { std.sys.IoError { .. } => false }
+        if found { return (folder, rel) }
+        let up = std.path.parent(folder) ?? break
+        if up == folder { break }
+        let name = vault.path.file_name(std.text.replace_ascii_byte(folder, '\\', '/'))
+        rel = "$name/$rel"
+        folder = up
+    }
+    (parent, file)
+}
+
 priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, vault.plugins.Js } {
     let got = vault.disk.load(root) catch {
         std.sys.IoError { kind, path: _ } => {
@@ -385,10 +449,12 @@ priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env,
         }
     }
     let known = s.root == root
+    s.editorial = vault.disk.setting(root, ".obsidian/appearance.json").contains("\"aeros-editorial\"")
     s.setup = settings(root)
     s.loaded(root, got)
     find_plugins(mut s)
     if !known {
+        let _ = vault.history.list(root, "", vault.history.slot())
         remember(root)
         if s.tabs.is_empty() { restore(mut s, kept(root)) }
     }
@@ -444,7 +510,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     follow_disk(mut s)
 }
 
-priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
+priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth } {
     let i = s.tab_of(path) ?? s.tabs.len()
     if i >= s.tabs.len() { return false }
     let text = s.tabs[i].buf.text.clone()
@@ -470,10 +536,11 @@ priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool
 }
 
 /// Flips a task box from the list, through the tab when the note is open.
-priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
+priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str, done: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth } {
     if s.tab_of(path) is .Some(i) {
         if s.tabs[i].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
         if vault.tasks.box_at(s.tabs[i].buf.text, line, expect) is .Some(at) {
+            if (s.tabs[i].buf.text.byte(at + 1) != ' ') == done { return }
             s.tabs[i].flip(at)
             let _ = save(mut s, path, false, true)
         } else { s.say("That task has changed. Open the note to see it", true) }
@@ -484,7 +551,8 @@ priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { 
     }
     if vault.tasks.box_at(d.text, line, expect) is .Some(at) {
         if d.read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
-        let mark: str = if d.text.byte(at + 1) == ' ' { "x" } else { " " }
+        if (d.text.byte(at + 1) != ' ') == done { learn(mut s, path, d.text); return }
+        let mark: str = if done { "x" } else { " " }
         let text = "${d.text[0..at + 1]}$mark${d.text[at + 2..d.text.len()]}"
         let next = vault.disk.Doc { text: text.clone(), crlf: d.crlf, bom: d.bom, read_only: false, stamp: d.stamp }
         match vault.disk.save(s.root, path, next) {
@@ -499,63 +567,57 @@ priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str) needs { 
     }
 }
 
-/// Moves a note and rewrites the links that named it.
-priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
-    let id = s.ix.find_path(from) ?? vault.index.NONE
-    if id == vault.index.NONE { s.name_error("This note is no longer in the vault"); return }
-    // Work from what is on disk now, not from what was there when the vault was read.
-    let users: Vec<str> = []
-    for b in s.ix.backlinks(id) {
-        let path = s.ix.notes[b.note.to_u64()].path.clone()
-        if !users.contains(path) { users.push(move path) }
+/// Collect original stamps before moving anything. A concurrent edit must
+/// never supply the stamp for text computed from a different version.
+priv struct Pending { path: str, doc: vault.disk.Doc, count: u64 }
+
+priv fn prepare(s: vault.app.State, from: str, to: str) -> std.Result<Vec<Pending>, str> needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return .Err("Cannot read the vault") }
+    for skipped in got.skipped {
+        if skipped == from || skipped.starts_with("$from/") { return .Err("Cannot safely move unreadable notes") }
     }
-    for path in users {
-        if s.tab_of(path) is .Some(i) && s.tabs[i].dirty {
-            s.name_error("Save ${vault.path.stem(path)} first: it links here and would be updated")
-            return
+    let pending: Vec<Pending> = []
+    match vault.folders.plan(got.index, got.pictures, from, to) {
+        .Err(why) => return .Err(why.clone())
+        .Ok(edits) => for e in edits {
+            if s.tab_of(e.source) is .Some(i) && s.tabs[i].dirty { return .Err("Save ${e.source} first") }
+            let d = vault.disk.open(s.root, e.source) catch { std.sys.IoError { .. } => return .Err("Cannot read ${e.source}") }
+            if d.read_only || d.text != plain(e.original) { return .Err("Check changes to ${e.source} before moving") }
+            d.text = plain(e.text)
+            if vault.disk.too_large(d) { return .Err("Updated links would make ${e.source} exceed 8 MiB") }
+            pending.push(Pending { path: e.path.clone(), doc: move d, count: e.count })
         }
-        let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
-        learn(mut s, path, d.text)
     }
-    let id = s.ix.find_path(from) ?? vault.index.NONE
-    let edits: Vec<(str, str, u64)> = []
-    for path in users {
-        let user = s.ix.find_path(path) ?? vault.index.NONE
-        if user == vault.index.NONE || id == vault.index.NONE { continue }
-        let (text, count) = s.ix.retarget(user, id, to)
-        if count > 0 { edits.push((path.clone(), text, count)) }
-    }
-    if vault.disk.rename(s.root, from, to) is .Some(why) { s.name_error(why); return }
-    let own = s.ix.notes[id.to_u64()].text.clone()
-    s.ix.drop(from)
-    learn(mut s, to, own)
-    if s.tab_of(from) is .Some(i) { s.tabs[i].path = to.clone() }
-    for k in 0..s.past.len() { if s.past[k] == from { s.past[k] = to.clone() } }
-    let links: u64 = 0
-    let failed: u64 = 0
-    for e in edits {
-        let ok = rewrite(mut s, e.0, e.1)
-        if ok { links += e.2 } else { failed += 1 }
-    }
-    s.ix_rev += 1
-    s.dialog = .None
-    if failed > 0 { s.say("Renamed, but $failed notes that link here could not be updated", true) }
-    else if links == 1 { s.say("Renamed, 1 link updated") }
-    else { s.say("Renamed, $links links updated") }
+    .Ok(move pending)
 }
 
-priv fn rewrite(mut s: vault.app.State, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
-    let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => return false }
-    let id = s.ix.find_path(path) ?? return false
-    if plain(s.ix.notes[id.to_u64()].text) != d.text { return false }
-    let next = vault.disk.Doc { text: plain(text), crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp }
-    if !(vault.disk.save(s.root, path, next) is .Done(_)) { return false }
-    learn(mut s, path, next.text)
-    if s.tab_of(path) is .Some(i) {
-        let now = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => return true }
-        s.tabs[i].take(now)
+priv fn finish_move(mut s: vault.app.State, edits: Vec<Pending>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    let failed: u64 = 0
+    let count: u64 = 0
+    for e in edits {
+        if vault.disk.save(s.root, e.path, e.doc, false, true) is .Done(_) { count += e.count } else { failed += 1 }
     }
-    true
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.say("Moved. Press F5 to reload", true); return } }
+    s.loaded(s.root.clone(), got)
+    follow_disk(mut s)
+    if s.skipped > 0 { failed += s.skipped }
+    if failed > 0 { s.say("Moved, but $failed notes could not be updated. Check their links", true) }
+    else { s.say("Moved, $count links updated") }
+}
+
+priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    if s.ix.find_path(from).is_none() { s.name_error("This note is no longer in the vault"); return }
+    if s.tab_of(from) is .Some(i) && s.tabs[i].dirty { s.name_error("Save changes before moving"); return }
+    let edits: Vec<Pending> = []
+    match prepare(s, from, to) {
+        .Ok(plan) => edits = move plan
+        .Err(why) => { s.name_error(why); return }
+    }
+    if vault.disk.rename(s.root, from, to) is .Some(why) { s.name_error(why); return }
+    if s.tab_of(from) is .Some(i) { s.tabs[i].path = to.clone() }
+    for k in 0..s.past.len() { if s.past[k] == from { s.past[k] = to.clone() } }
+    s.dialog = .None
+    finish_move(mut s, edits)
 }
 
 /// Answers the palette. The time covers matching and ranking every note.
@@ -602,9 +664,16 @@ priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
 }
 
 /// Never leave an open tab pointing at an old path after moving a directory.
-priv fn folder_change(mut s: vault.app.State, old: str, name: str, remove: bool) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+priv fn folder_change(mut s: vault.app.State, old: str, name: str, remove: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
     let prefix = "$old/"
     let dest = vault.disk.folder_name(name) ?? ""
+    let edits: Vec<Pending> = []
+    if !old.is_empty() && !remove && !dest.is_empty() {
+        match prepare(s, old, dest) {
+            .Ok(plan) => edits = move plan
+            .Err(why) => { s.dialog = .Folder { old: old.clone(), name: name.clone(), error: why }; return }
+        }
+    }
     let error: Option<str> = if !old.is_empty() && !s.ix.folders.contains(old) { .Some("This folder is no longer in the vault") }
         else if !old.is_empty() && s.dirty_tabs() > 0 { .Some("Save your changes before moving a folder") }
         else { vault.disk.change_folder(s.root, old, dest, remove) }
@@ -630,8 +699,39 @@ priv fn folder_change(mut s: vault.app.State, old: str, name: str, remove: bool)
         }
         s.past_at = if s.past.is_empty() { 0 } else { s.past.len() - 1 }
         s.closed.clear()
+        if !remove { finish_move(mut s, edits); return }
     }
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.say("Folder changed. Press F5 to reload", true); return } }
     s.loaded(s.root.clone(), got)
     if remove { s.say("Moved $old to .trash") } else { s.say("Saved folder $dest") }
+}
+
+/// Honor a safe Obsidian attachment directory and never replace an existing file.
+priv fn paste_picture(mut s: vault.app.State, bytes: [u8]) needs { std.sys.Fs } {
+    if s.tabs.is_empty() || s.tabs[s.active].read_only || s.tabs[s.active].mode == .Read { return }
+    if bytes.len() > vault.disk.MAX_PICTURE_BYTES { s.say("Image exceeds 32 MiB", true); return }
+    let _ = image.decode(bytes, image.Caps { max_pixels: 40_000_000 }) catch { err => { s.say("Could not read the image: $err", true); return } }
+    let folder = vault.path.folder(s.active_path())
+    let json = vault.disk.setting(s.root, ".obsidian/app.json")
+    let c = std.json.Cursor.new(json)
+    let pref = (c.opt_str("attachmentFolderPath") catch { std.json.Bad { .. } => .None }) ?? "/"
+    let dir = if pref == "/" || pref.is_empty() { "" } else if pref == "." || pref == "./" { folder.clone() }
+        else if pref.starts_with("./") { vault.path.relative(folder, pref) ?? "" }
+        else { vault.disk.folder_name(pref) ?? "" }
+    if (dir.is_empty() && pref != "/" && !pref.is_empty() && pref != "." && pref != "./") || dir.contains("]") || dir.contains("#") || dir.contains("^") {
+        s.say("Choose a valid attachment folder inside the vault", true)
+        return
+    }
+    let hash = std.hash.xxh64(bytes, 0)
+    for i in 0..100 {
+        let file = "Pasted image $hash-$i.png"
+        let rel = if dir.is_empty() { file.clone() } else { "$dir/$file" }
+        if s.files.contains(rel) { continue }
+        if vault.path.find_picture(s.files, folder, rel).is_some() { continue }
+        if !vault.disk.create_picture(s.root, rel, bytes) { s.say("Could not create $rel", true); return }
+        s.files.push(rel.clone())
+        s.paste("![[$rel]]")
+        return
+    }
+    s.say("Could not create an image attachment", true)
 }
