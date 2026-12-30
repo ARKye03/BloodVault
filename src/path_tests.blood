@@ -71,3 +71,10 @@ test "names sort as a person reads them" {
     names.sort_by { a, b => vault.path.natural(a, b) }
     assert names == ["alpha", "Day 02", "day 2", "Day 2b", "Day 10", "v1.9", "v1.10", "Zeta"]
 }
+
+test "long Markdown extensions retain the stem including non-ASCII characters" {
+    assert vault.path.stem("folder/note.MARKDOWN") == "note"
+    assert vault.path.clean_note("x.markdown") == .Some("x.markdown")
+    assert !vault.path.is_markdown("hello.markdown.bak")
+    assert vault.scan.note_dest("./some%20thing.markdown#title") == .Some("some thing.markdown")
+}

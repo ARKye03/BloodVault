@@ -51,8 +51,18 @@ pub fn clean_note(raw: str) -> Option<str> {
 }
 
 pub fn is_markdown(name: str) -> bool {
+    extension_len(name) > 0
+}
+
+pub fn extension_len(name: str) -> u64 {
     let n = name.len()
-    n > 3 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, n - 3)..n], ".md")
+    if n > 3 && name.byte(n - 3) == '.' && std.text.eq_ignore_ascii_case(name[n - 3..n], ".md") { return 3 }
+    if n > 9 && name.byte(n - 9) == '.' && std.text.eq_ignore_ascii_case(name[n - 9..n], ".markdown") { return 9 }
+    0
+}
+
+pub fn without_extension(name: str) -> str {
+    name[0..name.len() - extension_len(name)].clone()
 }
 
 /// The absolute path of `rel`, or `.None` when `rel` would leave `root`.
@@ -108,7 +118,7 @@ pub fn find_picture(files: Vec<str>, folder: str, name: str) -> Option<str> {
 /// The last component without `.md`.
 pub fn stem(rel: str) -> str {
     let base = file_name(rel)
-    if is_markdown(base) { base[0..base.len() - 3].clone() } else { base }
+    without_extension(base)
 }
 
 pub fn file_name(rel: str) -> str {
@@ -177,4 +187,23 @@ pub fn is_web_url(url: str) -> bool {
         if b <= 32 || b == 127 || b == '"' || b == '<' || b == '>' || b == '\\' || b == '`' { return false }
     }
     low.byte(rest) != '/'
+}
+
+pub fn moved(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if path.starts_with("$from/") { return "$to${path[from.len()..path.len()]}" }
+    path.clone()
+}
+
+/// Resolve parent segments against a vault path, never against the host filesystem.
+pub fn relative(home: str, name: str) -> Option<str> {
+    let base = home.clone()
+    let i: u64 = 0
+    while std.text.matches_at(name, i, "../") {
+        if base.is_empty() { return .None }
+        base = folder(base)
+        i += 3
+    }
+    let tail = clean(name[i..name.len()].clone())?
+    if base.is_empty() { .Some(tail) } else { .Some("$base/$tail") }
 }

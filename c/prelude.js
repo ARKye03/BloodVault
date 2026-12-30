@@ -144,7 +144,7 @@
     return out;
   };
 
-  const file = () => ({ path, name: path.replace(/^.*\//, ""), basename: path.replace(/^.*\//, "").replace(/\.md$/i, ""), extension: "md" });
+  const file = () => ({ path, name: path.replace(/^.*\//, ""), basename: path.replace(/^.*\//, "").replace(/\.(md|markdown)$/i, ""), extension: path.split(".").pop() });
   class MarkdownView {}
   const view = () => Object.assign(new MarkdownView(), { editor, file: file() });
   class Plugin {
