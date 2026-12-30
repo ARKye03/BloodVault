@@ -79,6 +79,39 @@ priv fn theme_file() -> str needs { std.sys.Env } {
     std.path.join(std.path.join(dir, "BloodVault"), "theme.txt")
 }
 
+priv fn window_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "window.json")
+}
+
+/// Reads reasonable window dimensions, ignoring damaged or outdated settings.
+pub fn window_size(text: str) -> Option<(f32, f32)> {
+    let root = std.json.Cursor.new(text)
+    let w = (root.opt_f64("width") catch { std.json.Bad { .. } => .None }) ?? return .None
+    let h = (root.opt_f64("height") catch { std.json.Bad { .. } => .None }) ?? return .None
+    if w < 720.0 || h < 420.0 || w > 16384.0 || h > 16384.0 { return .None }
+    .Some((w.to_f32(), h.to_f32()))
+}
+
+pub fn window_size_kept() -> Option<(f32, f32)> needs { std.sys.Fs, std.sys.Env } {
+    let file = window_file()
+    if file.is_empty() { return .None }
+    let data = std.sys.Fs.read_regular_bounded(file, 256) catch { std.sys.IoError { .. } => return .None }
+    window_size(std.text.from_utf8_lossy(data.view_of()))
+}
+
+pub fn keep_window_size(w: f32, h: f32) needs { std.sys.Fs, std.sys.Env } {
+    if !(w >= 720.0 && h >= 420.0 && w <= 16384.0 && h <= 16384.0) { return }
+    let file = window_file()
+    if file.is_empty() { return }
+    let text = "{\"width\":${w.to_u64()},\"height\":${h.to_u64()}}\n"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
 /// Whether the light theme was picked the last time.
 pub fn light_kept() -> bool needs { std.sys.Fs, std.sys.Env } {
     let file = theme_file()
@@ -190,9 +223,30 @@ priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sy
     } catch { vault.plugins.Broke.Refused { why } => s.say("The plugin stopped: $why", true) }
 }
 
-/// Opens the tabs `session` lists. Only notes the vault holds are opened.
+/// Restores a saved camera only when every coordinate is finite and the zoom is usable.
+priv fn restore_camera(mut v: vault.canvas.View, text: str) {
+    let c = std.json.Cursor.new(text)
+    let x = (c.opt_f64("cx") catch { std.json.Bad { .. } => .None }) ?? return
+    let y = (c.opt_f64("cy") catch { std.json.Bad { .. } => .None }) ?? return
+    let z = (c.opt_f64("zoom") catch { std.json.Bad { .. } => .None }) ?? return
+    let (cx, cy, zoom) = (x.to_f32(), y.to_f32(), z.to_f32())
+    if !std.f32.is_finite(cx) || !std.f32.is_finite(cy) || !std.f32.is_finite(zoom) || zoom < vault.canvas.MIN_ZOOM || zoom > vault.canvas.MAX_ZOOM { return }
+    v.cx = cx
+    v.cy = cy
+    v.zoom = zoom
+    v.fit = false
+}
+
+/// Opens the tabs `session` lists. Only files the vault holds are opened.
 pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
     let front: u64 = 0
+    // Workspace state belongs to the vault, including when it has no open tabs.
+    // Older sessions have no sidebar entry and keep the original open default.
+    s.side_open = true
+    for line in session.split("\n") {
+        if line == "@side\tclosed" { s.side_open = false }
+        else if line == "@side\topen" { s.side_open = true }
+    }
     // Where each note was left comes first, so the tabs open there.
     for line in session.split("\n") {
         if !line.starts_with("@\t") { continue }
@@ -204,16 +258,35 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys
         }
         if i + 1 < line.len() && line.byte(i) == '\t' { s.keep_place(line[i + 1..line.len()].clone(), y) }
     }
+    let camera_tab: Option<u64> = .None
     for line in session.split("\n") {
+        if line.starts_with("@camera\t") {
+            if camera_tab is .Some(i) { restore_camera(mut s.tabs[i].canvas_view, line[8..line.len()].clone()) }
+            camera_tab = .None
+            continue
+        }
+        camera_tab = .None
         if line.starts_with("@") { continue }
         if s.tabs.len() >= TABS_KEPT { break }
         if line.len() < 3 || line.byte(1) != '\t' { continue }
         let path: str = line[2..line.len()].clone()
-        if s.ix.find_path(path) is .None { continue }
+        if s.ix.find_path(path) is .None && !s.canvases.contains(path) { continue }
         let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
         let mark = line.byte(0)
         let mode: vault.app.Mode = if mark == 'w' || mark == 'W' { .Write } else if mark == 's' || mark == 'S' { .Split } else { .Read }
         if mark >= 'A' && mark <= 'Z' { front = s.tabs.len() }
+        if vault.path.is_canvas(path) {
+            if vault.canvas.parse(d.text) is .Some(board) {
+                s.show_canvas(path, board, true, false)
+                s.tabs[s.active].saved = d.text.clone()
+                s.tabs[s.active].stamp = d.stamp
+                s.tabs[s.active].crlf = d.crlf
+                s.tabs[s.active].bom = d.bom
+                s.tabs[s.active].read_only = d.read_only
+                camera_tab = .Some(s.active)
+            }
+            continue
+        }
         learn(mut s, path, d.text)
         s.show(path, d, true, .None, false, .Some(mode))
     }
@@ -228,6 +301,9 @@ pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys
         }
     }
     s.jobs = move rest
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].canvas is .Some(_) { s.want_canvas_pictures(i) }
+    }
     s.front(front)
 }
 
@@ -242,6 +318,8 @@ pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sy
     if s.jobs.is_empty() { return false }
     // A job may queue another, such as picking a folder and then reading it.
     while !s.jobs.is_empty() {
+        // Release pictures evicted by the jobs before, so a new image can take the slot.
+        for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
         let jobs = std.mem.replace(mut s.jobs, [])
         for job in move jobs { one(mut s, move job, host) }
     }
@@ -276,10 +354,24 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
                     return
                 }
             }
+            if vault.path.is_canvas(path) {
+                if vault.canvas.parse(d.text) is .Some(board) {
+                    s.show_canvas(path, board, fresh, visit)
+                    s.tabs[s.active].saved = d.text.clone()
+                    s.tabs[s.active].stamp = d.stamp
+                    s.tabs[s.active].crlf = d.crlf
+                    s.tabs[s.active].bom = d.bom
+                    s.tabs[s.active].read_only = d.read_only
+                    s.want_canvas_pictures(s.active)
+                }
+                else { s.say("${vault.path.stem(path)} is not a canvas that can be read", true) }
+                return
+            }
             learn(mut s, path, d.text)
             s.show(path, d, fresh, line, visit, .None)
         }
-        .Save { path, force } => { let _ = save(mut s, path, force, false) }
+        .Save { path, force } => if vault.path.is_canvas(path) { save_canvas(mut s, path, force, true) }
+            else { let _ = save(mut s, path, force, false) }
         .Autosave(path) => if s.tab_of(path) is .Some(i) && s.tabs[i].dirty { let _ = save(mut s, path, false, true) }
         .CloseSaved(path) => if s.tab_of(path) is .Some(i) {
             if s.tabs[i].dirty { s.ask_unsaved(i) } else { s.close_tab(i) }
@@ -302,6 +394,13 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
         .Reload(path) => {
             let d = vault.disk.open(s.root, path) catch {
                 std.sys.IoError { kind, path: _ } => { s.say("${vault.path.stem(path)} could not be read: $kind", true); return }
+            }
+            if vault.path.is_canvas(path) && s.tab_of(path) is .Some(i) {
+                if vault.canvas.parse(d.text).is_none() { s.say("Canvas cannot be read", true); return }
+                s.tabs[i].dirty = false
+                s.tabs[i].held = false
+                follow_disk(mut s)
+                return
             }
             learn(mut s, path, d.text)
             if s.tab_of(path) is .Some(i) { s.tabs[i].take(d) }
@@ -349,10 +448,203 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
                 s.jobs.push(.Create { path: name, text, cursor: .None })
             } else { s.say("Recovery copy unavailable", true) }
         }
+        .PasteCanvas { path, x, y, zoom } => paste_canvas(mut s, path, x, y, zoom)
+        .CanvasSave { path } => save_canvas(mut s, path)
+        .CanvasUndo { path, redo } => canvas_undo(mut s, path, redo)
         .Search => search(mut s)
         .Quit => if s.dirty_tabs() == 0 { s.done = true }
             else if s.dialog is .None { s.dialog = .Unsaved(.None) }
     }
+}
+
+/// JSON patch operations turning `old` into the geometry and deletions in `current`.
+priv fn canvas_ops(old: vault.canvas.Board, current: vault.canvas.Board) -> str {
+    let ops = ""
+    for n in old.nodes {
+        if current.find(n.id) is .Some(j) {
+            let m = current.nodes[j]
+            if n.x != m.x || n.y != m.y || n.width != m.width || n.height != m.height {
+                if !ops.is_empty() { ops.push(",") }
+                ops.push("{\"id\":${std.json.encode(n.id.clone())},\"x\":${m.x},\"y\":${m.y},\"width\":${m.width},\"height\":${m.height}}")
+            }
+        } else {
+            if !ops.is_empty() { ops.push(",") }
+            ops.push("{\"id\":${std.json.encode(n.id.clone())},\"delete\":true}")
+        }
+    }
+    ops
+}
+
+/// Restores the last canvas snapshot and writes it to disk immediately.
+priv fn canvas_undo(mut s: vault.app.State, path: str, redo: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { return }
+    if s.tabs[i].dirty { s.say("Resolve unsaved canvas changes first", true); return }
+    let depth = if redo { s.tabs[i].canvas_redo.len() } else { s.tabs[i].canvas_undo.len() }
+    if depth == 0 { return }
+    let at = depth - 1
+    let target: str = if redo {
+        let got = s.tabs[i].canvas_redo[at].clone()
+        got
+    } else {
+        let got = s.tabs[i].canvas_undo[at].clone()
+        got
+    }
+    let board = vault.canvas.parse(target.clone()) ?? return
+    let current = s.tabs[i].saved.clone()
+    let doc = vault.disk.Doc { text: target.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+    match vault.disk.save(s.root, path, doc, false, true) {
+        .Done(stamp) => {
+            if redo {
+                let _ = s.tabs[i].canvas_redo.remove(at) catch { NotFound {} => return }
+                s.tabs[i].canvas_undo.push(current)
+                if s.tabs[i].canvas_undo.len() > vault.app.CANVAS_UNDO_MAX {
+                    let _ = s.tabs[i].canvas_undo.remove(0) catch { NotFound {} => return }
+                }
+            } else {
+                let _ = s.tabs[i].canvas_undo.remove(at) catch { NotFound {} => return }
+                s.tabs[i].canvas_redo.push(current)
+            }
+            s.tabs[i].saved = target
+            s.tabs[i].stamp = stamp
+            s.tabs[i].canvas = .Some(move board)
+            let v = s.tabs[i].canvas_view
+            v.clear_selection()
+            s.tabs[i].canvas_view = move v
+            s.canvas_dirty = true
+            s.want_canvas_pictures(i)
+        }
+        .Conflict => s.say("Canvas changed on disk; refresh and try again", true)
+        .Failed(why) => s.say("Could not save canvas: $why", true)
+    }
+}
+
+/// Writes the geometry and deletions of a canvas to its JSON file, preserving other fields.
+priv fn save_canvas(mut s: vault.app.State, path: str, force: bool = false, manual: bool = false) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, vault.plugins.Js } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { return }
+    let raw = s.tabs[i].saved.clone()
+    let current = s.tabs[i].canvas ?? vault.canvas.Board {}
+    let old = vault.canvas.parse(raw) ?? vault.canvas.Board {}
+    let ops = canvas_ops(old, current)
+    if ops.is_empty() { s.tabs[i].dirty = false; s.tabs[i].held = false; return }
+    s.tabs[i].dirty = true
+    s.tabs[i].held = true
+    let updated = vault.canvas.edit_json(raw, "[$ops]") ?? { s.say("The canvas cannot be safely updated", true); return }
+    let doc = vault.disk.Doc { text: updated.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+    match vault.disk.save(s.root, path, doc, force, true) {
+        .Done(stamp) => {
+            s.tabs[i].dirty = false
+            s.tabs[i].held = false
+            s.tabs[i].saved = updated
+            s.tabs[i].stamp = stamp
+        }
+        .Conflict => if manual { s.dialog = .Conflict(path.clone()) } else { s.say("Canvas changed on disk. Press Ctrl+S to choose which version to keep", true) }
+        .Failed(why) => s.say("Could not save canvas: $why", true)
+    }
+}
+
+/// Add one PNG attachment and node, keeping the existing Canvas JSON intact.
+priv fn paste_canvas(mut s: vault.app.State, path: str, x: f32, y: f32, zoom: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, ui.desktop.Host, vault.plugins.Js } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { s.say("This canvas cannot be edited", true); return }
+    let current = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => { s.say("Canvas could not be read; refresh and try again", true); return } }
+    if current.stamp != s.tabs[i].stamp { s.say("Canvas changed on disk; refresh and try again", true); return }
+    let png = ui.desktop.clipboard_read_png() catch { err => { if !std.os.linux() { s.say("Clipboard unavailable: $err", true); return }; .None } }
+    if png is .None && std.os.linux() {
+        let fallback = vault.canvas.linux_clipboard_png()
+        png = fallback
+    }
+    let bytes = png ?? { s.say("The clipboard has no supported image", true); return }
+    if bytes.len() > vault.disk.MAX_PICTURE_BYTES { s.say("The clipboard image is too large", true); return }
+    let img = image.decode(bytes.view_of(), image.Caps { max_pixels: 40_000_000 }) catch { err => { s.say("The clipboard image could not be read: $err", true); return } }
+    let (iw, ih) = (img.w.to_f32(), img.h.to_f32())
+    if iw <= 0.0 || ih <= 0.0 { return }
+    // Give the image a useful on-screen size at the current zoom. Canvas units can
+    // be far smaller than screen pixels when a large board is zoomed out.
+    let scale = std.num.min(1.0, 600.0 / std.num.max(iw, ih)) / std.num.max(zoom, vault.canvas.MIN_ZOOM)
+    let (width, height) = (std.num.max((iw * scale).floor().to_i64(), 1), std.num.max((ih * scale).floor().to_i64(), 1))
+    let (left, top) = ((x - width.to_f32() / 2.0).floor().to_i64(), (y - height.to_f32() / 2.0).floor().to_i64())
+    let folder = vault.path.folder(path)
+    let base = std.hash.xxh64(bytes.view_of(), 0)
+    for attempt in 0..100 {
+        let file = "Pasted image $base-$attempt.png"
+        let rel = if folder.is_empty() { file.clone() } else { "$folder/$file" }
+        let id = "bv-$base-$attempt"
+        if s.tabs[i].canvas is .Some(b) {
+            if b.nodes.len() >= vault.canvas.MAX_NODES { s.say("This canvas has too many nodes", true); return }
+            if b.find(id) is .Some(_) { continue }
+        }
+        let node = "{\"id\":\"$id\",\"type\":\"file\",\"file\":${std.json.encode(rel.clone())},\"x\":$left,\"y\":$top,\"width\":$width,\"height\":$height}"
+        // Include any moves/deletes that have not been flushed yet, so pasting cannot
+        // overwrite them with the older JSON still in `saved`.
+        let base = s.tabs[i].saved.clone()
+        let saved_board = vault.canvas.parse(base) ?? vault.canvas.Board {}
+        let live_board = s.tabs[i].canvas ?? vault.canvas.Board {}
+        let pending = canvas_ops(saved_board, live_board)
+        if !pending.is_empty() {
+            base = vault.canvas.edit_json(base, "[$pending]") ?? { s.say("The canvas cannot be safely updated", true); return }
+        }
+        let updated = vault.canvas.append_json(base, node)
+        let text = updated ?? { s.say("The canvas cannot be safely updated", true); return }
+        let board = vault.canvas.parse(text) ?? { s.say("The canvas cannot be safely updated", true); return }
+        if !vault.disk.create_picture(s.root, rel, bytes.view_of()) { continue }
+        let doc = vault.disk.Doc { text: text.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+        match vault.disk.save(s.root, path, doc, false, true) {
+            .Done(stamp) => {
+                s.tabs[i].dirty = false
+                s.tabs[i].held = false
+                s.tabs[i].remember_canvas(base.clone())
+                s.tabs[i].saved = text
+                s.tabs[i].stamp = stamp
+                s.tabs[i].canvas = .Some(move board)
+                // A paste lands at a place on screen. Keep the camera where it is
+                // instead of fitting the board again around the new node.
+                s.tabs[i].canvas_view.fit = false
+                s.files.push(rel.clone())
+                // The window holds at most 256 uploaded pictures. Make room by dropping an
+                // off-screen picture before asking for the new texture, so a visible image
+                // does not go blank when the paste reuses its slot.
+                if s.pictures.len() >= vault.app.CANVAS_PICTURES_KEPT {
+                    let (pw, ph) = s.graph_size()
+                    let cv = s.tabs[i].canvas_view
+                    let visible: std.Set<str> = std.Set.new()
+                    let open_live = std.mem.replace(mut s.tabs[i].canvas, .None)
+                    if move open_live is .Some(live) {
+                        for n in live.nodes {
+                            if n.kind != .File || !vault.path.is_picture(n.file) { continue }
+                            let (sx0, sy0) = cv.screen(n.x, n.y, pw, ph)
+                            let (sx1, sy1) = cv.screen(n.x + n.width, n.y + n.height, pw, ph)
+                            if sx1 < 0.0 || sy1 < 0.0 || sx0 > pw || sy0 > ph { continue }
+                            if vault.path.find_picture(s.files, folder, n.file) is .Some(found) { visible.insert(found) }
+                        }
+                        s.tabs[i].canvas = .Some(move live)
+                    }
+                    let victim: Option<u64> = .None
+                    for j in 0..s.pictures.len() {
+                        if s.pictures[j].slot != 0 && !visible.contains(s.pictures[j].path) { victim = .Some(j); break }
+                    }
+                    if victim is .None {
+                        for j in 0..s.pictures.len() {
+                            if s.pictures[j].slot != 0 { victim = .Some(j); break }
+                        }
+                    }
+                    if victim is .Some(j) {
+                        s.dropped.push(s.pictures[j].slot)
+                        let _ = s.pictures.remove(j) catch { NotFound {} => vault.app.Picture { path: "" } }
+                        s.pic_rev += 1
+                    }
+                }
+                s.pictures.push(vault.app.Picture { path: rel.clone() })
+                s.jobs.push(.Picture { path: rel })
+                s.say("Image added to canvas")
+                return
+            }
+            .Conflict => { vault.disk.remove_picture(s.root, rel); s.say("Canvas changed on disk; refresh and try again", true); return }
+            .Failed(why) => { vault.disk.remove_picture(s.root, rel); s.say("Could not save canvas: $why", true); return }
+        }
+    }
+    s.say("Could not create an image attachment", true)
 }
 
 /// Longest side of an uploaded picture. Larger ones are averaged down first.
@@ -477,7 +769,24 @@ priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
     for i in 0..s.tabs.len() {
         if s.tabs[i].dirty { continue }
         let d = vault.disk.open(s.root, s.tabs[i].path) catch { std.sys.IoError { .. } => continue }
-        if d.stamp != s.tabs[i].stamp { s.tabs[i].take(d) }
+        if d.stamp == s.tabs[i].stamp { continue }
+        if s.tabs[i].canvas is .Some(_) {
+            if vault.path.is_canvas(s.tabs[i].path) {
+                if vault.canvas.parse(d.text) is .Some(board) {
+                    s.tabs[i].canvas_undo.clear()
+                    s.tabs[i].canvas_redo.clear()
+                    s.tabs[i].canvas_view = vault.canvas.View {}
+                    s.tabs[i].crlf = d.crlf
+                    s.tabs[i].bom = d.bom
+                    s.tabs[i].read_only = d.read_only
+                    s.tabs[i].canvas = .Some(move board)
+                    s.want_canvas_pictures(i)
+                    s.canvas_dirty = true
+                    s.tabs[i].stamp = d.stamp
+                    s.tabs[i].saved = d.text.clone()
+                }
+            }
+        } else { s.tabs[i].take(d) }
     }
 }
 
@@ -506,7 +815,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
     // A folder that cannot be read right now is left as it was.
     let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
     s.setup = settings(s.root)
-    let same = got.index.len() == s.ix.len() && got.index.folders == s.ix.folders && got.pictures == s.files && got.skipped.len() == s.skipped
+    let same = got.index.len() == s.ix.len() && got.index.folders == s.ix.folders && got.pictures == s.files && got.skipped.len() == s.skipped && got.canvases == s.canvases
     let i: u64 = 0
     while same && i < got.index.len() {
         if s.ix.find_path(got.index.notes[i].path) is .Some(id) {
@@ -516,7 +825,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
         } else { same = false }
         i += 1
     }
-    if same { return }
+    if same { if !s.canvases.is_empty() { follow_disk(mut s) }; return }
     s.loaded(s.root.clone(), got)
     follow_disk(mut s)
 }
@@ -524,6 +833,7 @@ priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.t
 priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth } {
     let i = s.tab_of(path) ?? s.tabs.len()
     if i >= s.tabs.len() { return false }
+    if s.tabs[i].canvas.is_some() { return false }
     let text = s.tabs[i].buf.text.clone()
     let d = vault.disk.Doc { text: text.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
     match vault.disk.save(s.root, path, d, force) {

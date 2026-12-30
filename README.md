@@ -126,6 +126,10 @@ Use `Ctrl+Shift+N` or the New folder command to create a folder. Right-click a f
 
 Put `![[Note]]` or `![[Note#Heading]]` on its own line to show a saved note or section. The title opens the source. Task boxes belong to that source. Only one level expands, so a reference back to the first note stays a link.
 
+## JSON Canvas
+
+The development branch includes JSON Canvas support from [mikesmullin](https://github.com/DevModee/BloodVault/pull/2). Open a `.canvas` file in the sidebar to zoom, pan, move or resize nodes, delete a selection or paste a picture. Board edits are saved to the original file. After an external edit, refresh with `F5`. Reloading the external version clears that board's undo and redo history. If saving conflicts, use `Ctrl+S` to choose a version before closing.
+
 ## Graph and pictures
 
 `Ctrl+G` draws the whole vault as a graph: one point for each note, one line for each link. Drag to move, use the wheel to zoom and click a point to open its note.
@@ -279,7 +283,7 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 ## Limits
 
-- Not here yet: sync, canvas files and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
+- Not here yet: sync and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
 - Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
 - Search ignores accents on Latin letters, including Romanian, Czech and Vietnamese. Paths keep their accents.
 - Formulas cover the everyday part of TeX, not all of it.
@@ -293,7 +297,7 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 
 Thanks to [RazorCMV](https://github.com/RazorCMV) for testing BloodVault with multilingual notes and sharing steps to reproduce [editor and indexing bugs](https://github.com/DevModee/BloodVault/issues?q=is%3Aissue+author%3ARazorCMV).
 
-[be9hop](https://github.com/be9hop) contributed [folder management, heading and block navigation, and note embeds](https://github.com/DevModee/BloodVault/pull/1). [mikesmullin](https://github.com/mikesmullin) proposed [JSON Canvas support](https://github.com/DevModee/BloodVault/pull/2).
+[be9hop](https://github.com/be9hop) contributed [folder management, heading and block navigation, and note embeds](https://github.com/DevModee/BloodVault/pull/1). [mikesmullin](https://github.com/mikesmullin) contributed [JSON Canvas support](https://github.com/DevModee/BloodVault/pull/2).
 
 See [everyone who has contributed code](https://github.com/DevModee/BloodVault/graphs/contributors) or [learn how to contribute](CONTRIBUTING.md).
 

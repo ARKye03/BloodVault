@@ -7,6 +7,10 @@ pub const EDIT_PT: f32 = 14.0
 pub const ARROW: u8 = 0
 pub const IBEAM: u8 = 1
 pub const HAND: u8 = 2
+pub const RESIZE_EW: u8 = 3
+pub const RESIZE_NS: u8 = 4
+pub const RESIZE_NWSE: u8 = 5
+pub const RESIZE_NESW: u8 = 6
 pub const ROW_H: f32 = 24.0
 pub const TASK_H: f32 = 30.0
 pub const PAD_X: f32 = 32.0
@@ -167,6 +171,16 @@ pub enum Msg {
     GraphMove { x: f32, y: f32 }
     GraphRelease { x: f32, y: f32 }
     GraphWheel { x: f32, y: f32, by: f32 }
+    CanvasPress { x: f32, y: f32, pan: bool, shift: bool }
+    CanvasMove { x: f32, y: f32 }
+    CanvasPointer { x: f32, y: f32 }
+    CanvasLeave
+    CanvasPaste
+    CanvasDelete
+    CanvasUndo
+    CanvasRedo
+    CanvasRelease { x: f32, y: f32 }
+    CanvasWheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
 }
 
 @derive(Eq, Show)
@@ -202,6 +216,9 @@ pub enum Job {
     Plugin { id: str, command: str }
     Copy { text: str }
     Paste
+    PasteCanvas { path: str, x: f32, y: f32, zoom: f32 }
+    CanvasSave { path: str }
+    CanvasUndo { path: str, redo: bool }
     Search
     /// Write down whether the light theme is on.
     Theme
@@ -231,6 +248,9 @@ pub struct Picture { pub path: str, pub slot: u64 = 0, pub w: f32 = 0.0, pub h: 
 
 /// The window holds 256 images; past this many the cache starts over.
 priv const PICTURES_KEPT: u64 = 200
+/// Canvas boards commonly contain more images than a single note. The window uploads at
+/// most 256 pictures at once on every backend; past this, older pictures are dropped.
+pub const CANVAS_PICTURES_KEPT: u64 = 256
 
 priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
 
@@ -282,6 +302,13 @@ pub struct Tab {
     /// Whether each source line is inside a code fence or the frontmatter.
     pub fenced: Vec<bool> = []
     pub page: vault.page.Page = vault.page.Page {}
+    /// The board, when this tab shows a `.canvas` file.
+    pub canvas: Option<vault.canvas.Board> = .None
+    pub canvas_view: vault.canvas.View = vault.canvas.View {}
+    pub canvas_undo: Vec<str> = []
+    pub canvas_redo: Vec<str> = []
+    priv canvas_press_saved: str = ""
+    priv canvas_press_pushed: bool = false
     pub words: u64 = 0
     priv rows_key: Stamp = Stamp {}
     priv page_key: Stamp = Stamp {}
@@ -292,6 +319,7 @@ pub struct Tab {
 pub enum Node {
     Folder { path: str, depth: u64, open: bool }
     Note { path: str, depth: u64 }
+    Canvas { path: str, depth: u64 }
 }
 
 pub struct Back { pub path: str, pub name: str, pub line: u32, pub text: str }
@@ -359,6 +387,8 @@ pub struct State {
     pub light: bool = false
     /// The shape the mouse pointer should have.
     pub pointer: u8 = 0
+    /// A canvas interaction changed what is on screen.
+    pub canvas_dirty: bool = false
     /// The picture shown large, by the slot it was uploaded to.
     pub zoomed: Option<u64> = .None
     /// How far down each note was read, so it opens there again. The last one left is at the end.
@@ -377,6 +407,8 @@ pub struct State {
     pub suggest: Option<vault.suggest.Suggest> = .None
     /// Picture files of the vault.
     pub files: Vec<str> = []
+    /// Canvas files of the vault, sorted by path.
+    pub canvases: Vec<str> = []
     pub pictures: Vec<Picture> = []
     /// Grows whenever a picture is ready or thrown away.
     pub pic_rev: u64 = 0
@@ -396,8 +428,9 @@ pub fn State.new() -> State { State {} }
 pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, pub read: f32, pub h: f32 }
 
 pub fn State.panes(s: State) -> Panes {
+    let canvas = !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_)
     let side = if s.side_open && (!s.chat.open || s.w >= 1060.0) { SIDE_W } else { 0.0 }
-    let info = if s.chat.open { std.num.max(320.0, std.num.min(376.0, s.w - 400.0)) } else if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None { INFO_W } else { 0.0 }
+    let info = if s.chat.open { std.num.max(320.0, std.num.min(376.0, s.w - 400.0)) } else if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None && !canvas { INFO_W } else { 0.0 }
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
     let find: f32 = match s.find { .Some(f) => if f.swap is .Some(_) { FIND_H * 2.0 } else { FIND_H }, .None => 0.0 }
@@ -528,6 +561,155 @@ priv fn State.touch_graph(mut s: State, m: Msg) {
     }
 }
 
+/// Keeps the canvas JSON before a mutation so Ctrl+Z can restore it.
+pub const CANVAS_UNDO_MAX: u64 = 50
+
+pub fn Tab.remember_canvas(mut t: Tab, move text: str) {
+    t.canvas_undo.push(move text)
+    if t.canvas_undo.len() > CANVAS_UNDO_MAX {
+        let _ = t.canvas_undo.remove(0) catch { NotFound {} => return }
+    }
+    t.canvas_redo.clear()
+}
+
+/// The zoom at which the image under the pointer (or the only selected image) is 1:1
+/// with its native pixel dimensions.
+pub fn canvas_native_zoom(s: State, tab: u64, b: vault.canvas.Board, v: vault.canvas.View, x: f32, y: f32, w: f32, h: f32) -> Option<f32> {
+    let picked = if x >= 0.0 && y >= 0.0 && x < w && y < h { v.pick(b, x, y, w, h) } else { vault.canvas.NONE }
+    let at = vault.canvas.NONE
+    if picked != vault.canvas.NONE && b.nodes[picked.to_u64()].kind != .Group {
+        at = picked
+    } else if v.selected_count() == 1 {
+        for j in 0..b.nodes.len() {
+            if v.is_selected(j.to_u32()) { at = j.to_u32(); break }
+        }
+    }
+    if at == vault.canvas.NONE { return .None }
+    let n = b.nodes[at.to_u64()]
+    if n.kind != .File || !vault.path.is_picture(n.file) || n.width <= 0.0 { return .None }
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let path = vault.path.find_picture(s.files, folder, n.file)?
+    for p in s.pictures {
+        if p.path == path && p.w > 0.0 {
+            let zx = p.w / n.width
+            let z = if p.h > 0.0 && n.height > 0.0 { (zx + p.h / n.height) / 2.0 } else { zx }
+            if z > 0.0 { return .Some(std.num.max(std.num.min(z, vault.canvas.MAX_ZOOM), vault.canvas.MIN_ZOOM)) }
+        }
+    }
+    .None
+}
+
+/// The status-bar zoom label of the canvas in front, with `(1:1)` at native resolution.
+pub fn State.canvas_zoom_label(s: State) -> str {
+    if s.tabs.is_empty() || s.tabs[s.active].canvas is .None { return "" }
+    let i = s.active
+    let v = s.tabs[i].canvas_view
+    let pct = (v.zoom * 100.0).round().to_i64()
+    let text = "${pct}%"
+    let (w, h) = s.graph_size()
+    let b = s.tabs[i].canvas ?? vault.canvas.Board {}
+    let px = if v.pointer_inside { v.pointer_x } else { -1.0 }
+    let py = if v.pointer_inside { v.pointer_y } else { -1.0 }
+    if canvas_native_zoom(s, i, b, v, px, py, w, h) is .Some(target) {
+        if std.f32.abs(v.zoom - target) <= target * 0.001 { return "$text (1:1)" }
+    }
+    text
+}
+
+/// One pointer event over a canvas.
+priv fn State.touch_canvas(mut s: State, move m: Msg) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.tabs[i].canvas, .None)
+    if move open is .Some(b) {
+        let v = s.tabs[i].canvas_view
+        let mut_board = false
+        match m {
+            .CanvasPress { x, y, pan, shift } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                v.press(b, x, y, w, h, pan, shift)
+                s.tabs[i].canvas_press_saved = s.tabs[i].saved.clone()
+                s.tabs[i].canvas_press_pushed = false
+            }
+            .CanvasMove { x, y } => {
+                mut_board = v.move_to(mut b, x, y, w, h)
+                if mut_board && !s.tabs[i].canvas_press_pushed {
+                    let snap = s.tabs[i].canvas_press_saved.clone()
+                    s.tabs[i].remember_canvas(move snap)
+                    s.tabs[i].canvas_press_pushed = true
+                }
+            }
+            .CanvasPointer { x, y } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+            }
+            .CanvasLeave => v.pointer_inside = false
+            .CanvasRelease { x, y } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                let _ = v.release(b, x, y, w, h)
+            }
+            .CanvasDelete => {
+                if b.delete_selected(v) {
+                    let snap = s.tabs[i].saved.clone()
+                    s.tabs[i].remember_canvas(move snap)
+                    v.clear_selection()
+                    mut_board = true
+                }
+            }
+            .CanvasWheel { x, y, dx, dy, zoom } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                if zoom {
+                    let native = canvas_native_zoom(s, i, b, v, x, y, w, h)
+                    let (wx, wy) = v.world(x, y, w, h)
+                    let old = v.zoom
+                    v.wheel(x, y, w, h, dy)
+                    if native is .Some(target) {
+                        let now = v.zoom
+                        let crossed = (old < target && now > target) || (old > target && now < target)
+                        let near = std.f32.abs(now - target) <= target * 0.05
+                        if old != target && (crossed || near) {
+                            v.zoom = target
+                            v.cx = wx - (x - w / 2.0) / target
+                            v.cy = wy - (y - h / 2.0) / target
+                            v.fit = false
+                        }
+                    }
+                } else { v.scroll(dx, dy) }
+            }
+            _ => {}
+        }
+        s.pointer = ARROW
+        if v.pointer_inside {
+            let ax: i8 = 0
+            let ay: i8 = 0
+            if v.resize != vault.canvas.NONE {
+                ax = v.resize_x
+                ay = v.resize_y
+            } else if !v.panning {
+                let edge = v.edge_at(b, v.pointer_x, v.pointer_y, w, h)
+                ax = edge.0
+                ay = edge.1
+            }
+            if ax != 0 && ay != 0 {
+                s.pointer = if (ax < 0 && ay < 0) || (ax > 0 && ay > 0) { RESIZE_NWSE } else { RESIZE_NESW }
+            } else if ax != 0 { s.pointer = RESIZE_EW }
+            else if ay != 0 { s.pointer = RESIZE_NS }
+        }
+        s.tabs[i].canvas_view = move v
+        s.tabs[i].canvas = .Some(move b)
+        s.canvas_dirty = true
+        if mut_board { s.jobs.push(.CanvasSave { path: s.tabs[i].path.clone() }) }
+    }
+}
+
 /// Left edge and width of the text column in a preview `w` wide.
 pub fn column(w: f32) -> (f32, f32) {
     let room = std.num.max(w - PAD_X * 2.0, 80.0)
@@ -631,6 +813,22 @@ pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, 
     if visit { s.visit(path) }
 }
 
+/// A canvas file arrived from disk.
+pub fn State.show_canvas(mut s: State, path: str, move board: vault.canvas.Board, fresh: bool, visit: bool) {
+    let (w, h) = s.graph_size()
+    let t = Tab { path: path.clone(), buf: vault.edit.Buffer.new(""), saved: "", mode: .Read, canvas: .Some(move board) }
+    let open = std.mem.replace(mut t.canvas, .None)
+    if move open is .Some(b) { t.canvas_view.frame(b, w, h); t.canvas = .Some(move b) }
+    if s.tabs.is_empty() {
+        s.tabs.push(move t)
+        s.active = 0
+    } else if fresh || s.tabs[s.active].dirty {
+        s.active += 1
+        s.tabs.insert(s.active, move t) catch { NotFound {} => { s.active -= 1; return } }
+    } else { s.tabs[s.active] = move t }
+    if visit { s.visit(path) }
+}
+
 /// The open tabs as text: one per line, its mode and its note. The one in front is in capitals.
 pub fn State.session(s: State) -> str {
     let out = ""
@@ -638,11 +836,18 @@ pub fn State.session(s: State) -> str {
         let marks: (str, str) = match s.tabs[i].mode { .Read => ("r", "R"), .Write => ("w", "W"), .Split => ("s", "S") }
         out.push(if i == s.active { marks.1 } else { marks.0 })
         out.push("\t${s.tabs[i].path}\n")
+        if s.tabs[i].canvas is .Some(_) {
+            let camera = s.tabs[i].canvas_view
+            if !camera.fit {
+                out.push("@camera\t{\"cx\":${camera.cx},\"cy\":${camera.cy},\"zoom\":${camera.zoom}}\n")
+            }
+        }
     }
     for (path, y) in s.places {
         if s.tab_of(path) is .None { out.push("@\t${y.to_u64()}\t$path\n") }
     }
     for tab in s.tabs { if tab.read_y > 0.0 { out.push("@\t${tab.read_y.to_u64()}\t${tab.path}\n") } }
+    out.push(if s.side_open { "@side\topen\n" } else { "@side\tclosed\n" })
     out
 }
 
@@ -673,8 +878,10 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.ix = move got.index
     s.ix_rev += 1
     s.files = move got.pictures
+    s.canvases = move got.canvases
     // Read pictures again: the files may have changed.
     s.drop_pictures()
+    for i in 0..s.tabs.len() { if s.tabs[i].canvas is .Some(_) { s.want_canvas_pictures(i) } }
     s.say(if s.skipped > 0 { "${s.skipped} files could not be read" } else { "" }, true)
     if same { return }
     s.chat.reset()
@@ -693,7 +900,13 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.graph = .None
     s.tasks = .None
     s.tree_y = 0.0
-    if s.ix.len() == 0 { return }
+    if s.ix.len() == 0 {
+        if !s.canvases.is_empty() {
+            let path = s.canvases[0].clone()
+            s.open(path, false, .None, true)
+        }
+        return
+    }
     let first: u64 = 0
     for i in 0..s.ix.len() {
         if s.ix.notes[i].path.contains("/") { continue }
@@ -730,6 +943,36 @@ priv fn State.want_pictures(mut s: State, tab: u64) {
             s.pictures.push(Picture { path: path.clone() })
             s.jobs.push(.Picture { path: move path })
         }
+    }
+}
+
+/// Queues the pictures of the canvas on screen that have not been read yet. Visible
+/// pictures go first, so a newly pasted node still loads on a board with many images.
+pub fn State.want_canvas_pictures(mut s: State, tab: u64) {
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let (w, h) = s.graph_size()
+    let v = s.tabs[tab].canvas_view
+    let open = std.mem.replace(mut s.tabs[tab].canvas, .None)
+    if move open is .Some(b) {
+        for pass in 0..2 {
+            for n in b.nodes {
+                if s.pictures.len() >= CANVAS_PICTURES_KEPT { break }
+                if n.kind != .File || !vault.path.is_picture(n.file) { continue }
+                if pass == 0 {
+                    let (sx0, sy0) = v.screen(n.x, n.y, w, h)
+                    let (sx1, sy1) = v.screen(n.x + n.width, n.y + n.height, w, h)
+                    if sx1 < 0.0 || sy1 < 0.0 || sx0 > w || sy0 > h { continue }
+                }
+                if vault.path.find_picture(s.files, folder, n.file) is .Some(path) {
+                    let asked = false
+                    for p in s.pictures { if p.path == path { asked = true } }
+                    if asked { continue }
+                    s.pictures.push(Picture { path: path.clone() })
+                    s.jobs.push(.Picture { path: move path })
+                }
+            }
+        }
+        s.tabs[tab].canvas = .Some(move b)
     }
 }
 
@@ -792,6 +1035,7 @@ pub fn State.ask_unsaved(mut s: State, at: u64) {
 pub fn State.autosave(mut s: State) {
     for i in 0..s.tabs.len() {
         if s.tabs[i].dirty && !s.tabs[i].held { s.jobs.push(.Autosave { path: s.tabs[i].path.clone() }) }
+        if s.tabs[i].canvas is .Some(_) { s.jobs.push(.CanvasSave { path: s.tabs[i].path.clone() }) }
     }
 }
 
@@ -1069,6 +1313,7 @@ priv fn Tab.in_code(t: Tab, at: u64) -> bool {
 priv fn State.edit(mut s: State, move op: Op) {
     if s.tabs.is_empty() { return }
     let i = s.active
+    if s.tabs[i].canvas is .Some(_) { return }
     let cell = s.cell
     let cols = cols_for(s)
     if s.tabs[i].mode == .Read { return }
@@ -1209,6 +1454,7 @@ priv fn State.leave_overlay(mut s: State) -> bool {
 priv fn State.set_mode(mut s: State, mode: Mode) {
     if s.tabs.is_empty() { return }
     let i = s.active
+    if s.tabs[i].canvas is .Some(_) { return }
     let was = s.tabs[i].mode
     if was == mode { return }
     // Stay on the same paragraph across the switch.
@@ -1455,16 +1701,19 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Rename => if !s.tabs.is_empty() && s.dialog is .None {
             let path = s.active_path()
+            if vault.path.is_canvas(path) { s.say("Canvas files are read-only for now", true); return }
             s.palette = .None
             s.dialog = .Name { text: if vault.path.extension_len(path) == 9 { path.clone() } else { vault.path.without_extension(path) }, from: .Some(path.clone()), error: "" }
             cmds.focus(name_id())
         }
         .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
         .Delete => if !s.tabs.is_empty() && s.dialog is .None {
+            let path = s.active_path()
+            if vault.path.is_canvas(path) { s.say("Canvas files are read-only for now", true); return }
             // The trash gets the text as it is on screen.
             s.autosave()
             s.palette = .None
-            s.dialog = .Delete(s.active_path())
+            s.dialog = .Delete(path)
         }
         .Name(text) => {
             let from: Option<str> = match s.dialog { .Name { from, text: _, error: _ } => from.clone(), _ => return }
@@ -1503,6 +1752,27 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .GraphMove { x, y } => s.touch_graph(.GraphMove { x, y })
         .GraphRelease { x, y } => s.touch_graph(.GraphRelease { x, y })
         .GraphWheel { x, y, by } => s.touch_graph(.GraphWheel { x, y, by })
+        .CanvasPress { x, y, pan, shift } => s.touch_canvas(.CanvasPress { x, y, pan, shift })
+        .CanvasMove { x, y } => s.touch_canvas(.CanvasMove { x, y })
+        .CanvasPointer { x, y } => s.touch_canvas(.CanvasPointer { x, y })
+        .CanvasLeave => s.touch_canvas(.CanvasLeave)
+        .CanvasPaste => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            let (w, h) = s.graph_size()
+            let v = s.tabs[s.active].canvas_view
+            let live = v.pointer_inside && v.pointer_x >= 0.0 && v.pointer_y >= 0.0 && v.pointer_x < w && v.pointer_y < h
+            let (sx, sy) = if live { (v.pointer_x, v.pointer_y) } else { (w / 2.0, h / 2.0) }
+            let (x, y) = v.world(sx, sy, w, h)
+            s.jobs.push(.PasteCanvas { path: s.tabs[s.active].path.clone(), x, y, zoom: v.zoom })
+        }
+        .CanvasDelete => s.touch_canvas(.CanvasDelete)
+        .CanvasUndo => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            s.jobs.push(.CanvasUndo { path: s.tabs[s.active].path.clone(), redo: false })
+        }
+        .CanvasRedo => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            s.jobs.push(.CanvasUndo { path: s.tabs[s.active].path.clone(), redo: true })
+        }
+        .CanvasRelease { x, y } => s.touch_canvas(.CanvasRelease { x, y })
+        .CanvasWheel { x, y, dx, dy, zoom } => s.touch_canvas(.CanvasWheel { x, y, dx, dy, zoom })
     }
 }
 
@@ -2023,8 +2293,14 @@ priv fn grow(s: State, dir: str, depth: u64, mut out: Vec<Node>) {
         if std.bytes.find_byte(path, k, path.len(), '/') < path.len() { continue }
         names.push(move path)
     }
+    for c in s.canvases {
+        if vault.path.folder(c) == dir { names.push(c.clone()) }
+    }
     names.sort_by { a, b => vault.path.natural(vault.path.stem(a), vault.path.stem(b)) }
-    for path in move names { out.push(.Note { path, depth }) }
+    for path in move names {
+        if vault.path.is_canvas(path) { out.push(.Canvas { path, depth }) }
+        else { out.push(.Note { path, depth }) }
+    }
 }
 
 priv fn State.rebuild_backs(mut s: State) {
@@ -2098,6 +2374,19 @@ pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vau
     if s.sync_tasks() { changed = true }
     if s.tabs.is_empty() { return changed }
     let i = s.active
+    if s.tabs[i].canvas is .Some(_) {
+        let (w, h) = s.graph_size()
+        let open = std.mem.replace(mut s.tabs[i].canvas, .None)
+        if move open is .Some(b) {
+            let before = s.tabs[i].canvas_view
+            s.tabs[i].canvas_view.frame(b, w, h)
+            let now = s.tabs[i].canvas_view
+            s.tabs[i].canvas = .Some(move b)
+            if now.cx != before.cx || now.cy != before.cy || now.zoom != before.zoom { changed = true }
+        }
+        if s.canvas_dirty { s.canvas_dirty = false; changed = true }
+        return changed
+    }
     let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
     let p = s.panes()
     if s.tabs[i].mode == .Read {

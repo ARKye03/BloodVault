@@ -1,6 +1,31 @@
 /// The drawn window: pointer presses and keys at screen positions, no message sent by hand.
 namespace vault.view.tests
 
+@derive(Copy)
+priv struct CanvasImageProbe { x: f32, y: f32 }
+
+priv fn canvas_image_probe(p: CanvasImageProbe, mut v: ui.View<vault.app.Msg>) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("probe", ui.Box { w: .Fixed(200.0), h: .Fixed(150.0), style: clip }) { mut v =>
+        vault.view.canvas_image(mut v, 1, p.x, p.y, 100.0, 80.0, 1)
+    }
+}
+
+test "canvas images keep their coordinates when crossing each viewport edge" {
+    let w = ui.Scene.open<vault.app.Msg>(64, 200.0, 150.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let image = ui.Id.root().child("probe").index(1).child("image")
+    let points: Vec<(f32, f32)> = [(20.0, 30.0), (-40.0, 30.0), (20.0, -35.0), (-40.0, -35.0), (170.0, 120.0)]
+    for point in points {
+        w.invalidate()
+        let _ = w.step_with(CanvasImageProbe { x: point.0, y: point.1 }, mut sh, ui.OutlineText {}, canvas_image_probe)
+        let r = w.rect_of(image) ?? ui.Rect.zero()
+        assert std.f32.abs(r.x - point.0) < 0.01 && std.f32.abs(r.y - point.1) < 0.01
+        assert r.w == 100.0 && r.h == 80.0
+    }
+}
+
 priv struct Desk {
     s: vault.app.State
     w: ui.Scene<vault.app.Msg>
@@ -69,6 +94,115 @@ priv fn open(root: str) -> Desk needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
 
 priv const CTRL: ui.Mods = ui.Mods { cmd: true }
 priv const ALT: ui.Mods = ui.Mods { opt: true }
+
+test "control-v on a canvas places clipboard image under the pointer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        put(tmp.path(), "Board.canvas", "{\"nodes\":[]}")?
+        d.s.canvases.push("Board.canvas")
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut d.s, .Open { path: "Board.canvas", fresh: false, line: .None }, mut cmds)
+        settle(mut d)
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png))
+        d.s.tabs[d.s.active].canvas_view.fit = false
+        d.s.tabs[d.s.active].canvas_view.cx = 0.0
+        d.s.tabs[d.s.active].canvas_view.cy = 0.0
+        d.s.tabs[d.s.active].canvas_view.zoom = 1.0
+        settle(mut d)
+        let (w, h) = d.s.graph_size()
+        let x = vault.app.SIDE_W + w / 2.0 + 10.0
+        let y = vault.app.TABS_H + h / 2.0 + 20.0
+        d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+        press(mut d, .Char('v'), CTRL)
+        if d.s.tabs[d.s.active].canvas is .Some(b) {
+            assert b.nodes.len() == 1
+            assert b.nodes[0].x == 8.0 && b.nodes[0].y == 19.0
+        } else { assert false }
+    }
+}
+
+test "control-v on a fitted canvas keeps the camera and lands under the pointer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        put(tmp.path(), "Board.canvas", "{\"nodes\":[]}")?
+        d.s.canvases.push("Board.canvas")
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut d.s, .Open { path: "Board.canvas", fresh: false, line: .None }, mut cmds)
+        settle(mut d)
+        let png: Vec<u8> = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 25, 51, 160, 11, 0, 0, 15, 33, 15, 241, 4, 55, 198, 159, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.Some(png))
+        assert d.s.tabs[d.s.active].canvas_view.fit
+        let (w, h) = d.s.graph_size()
+        let lx = w / 2.0 + 150.0
+        let ly = h / 2.0 + 80.0
+        d.w.input_with(mut d.s, .Move { x: vault.app.SIDE_W + lx, y: vault.app.TABS_H + ly }, paint, on)
+        press(mut d, .Char('v'), CTRL)
+        let cv = d.s.tabs[d.s.active].canvas_view
+        assert !cv.fit && cv.cx == 0.0 && cv.cy == 0.0 && cv.zoom == 1.0
+        if d.s.tabs[d.s.active].canvas is .Some(b) {
+            assert b.nodes.len() == 1
+            let n = b.nodes[0]
+            let (px, py) = cv.screen(n.x + n.width / 2.0, n.y + n.height / 2.0, w, h)
+            assert std.f32.abs(px - lx) < 0.01 && std.f32.abs(py - ly) < 0.01
+        } else { assert false }
+    }
+}
+
+test "canvas click, drag and Delete reach the board and disk" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), "Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"a.png\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},{\"id\":\"b\",\"type\":\"file\",\"file\":\"b.png\",\"x\":400,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}")?
+        let d = open(tmp.path())?
+        let cmds = ui.Cmds<vault.app.Msg>.new()
+        vault.app.update(mut d.s, .Open { path: "Board.canvas", fresh: false, line: .None }, mut cmds)
+        settle(mut d)
+        d.s.tabs[d.s.active].canvas_view.fit = false
+        d.s.tabs[d.s.active].canvas_view.cx = 0.0
+        d.s.tabs[d.s.active].canvas_view.cy = 0.0
+        d.s.tabs[d.s.active].canvas_view.zoom = 1.0
+        settle(mut d)
+        let (w, h) = d.s.graph_size()
+        let (lx, ly) = d.s.tabs[d.s.active].canvas_view.screen(100.0, 50.0, w, h)
+        let x = vault.app.SIDE_W + lx
+        let y = vault.app.TABS_H + ly
+        click(mut d, x, y)
+        assert d.s.tabs[d.s.active].canvas_view.is_selected(0)
+        // Drag by 40, 20 world units.
+        let (tx, ty) = d.s.tabs[d.s.active].canvas_view.screen(140.0, 70.0, w, h)
+        let gx = vault.app.SIDE_W + tx
+        let gy = vault.app.TABS_H + ty
+        d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+        d.w.input_with(mut d.s, .Down { x, y }, paint, on)
+        d.w.input_with(mut d.s, .Move { x: gx, y: gy }, paint, on)
+        settle(mut d)
+        d.w.input_with(mut d.s, .Up { x: gx, y: gy }, paint, on)
+        settle(mut d)
+        let path = "${tmp.path().clone()}/Board.canvas"
+        let text = std.sys.Fs.read_regular_bounded(path.clone(), 4096)?
+        let board = vault.canvas.parse(std.text.from_utf8_lossy(text.view_of())) ?? vault.canvas.Board {}
+        assert board.nodes[0].x == 40.0 && board.nodes[0].y == 20.0
+        // Delete removes the selected node and writes the canvas immediately.
+        press(mut d, .Delete)
+        let after = std.sys.Fs.read_regular_bounded(path, 4096)?
+        let left = vault.canvas.parse(std.text.from_utf8_lossy(after.view_of())) ?? vault.canvas.Board {}
+        assert left.nodes.len() == 1 && left.nodes[0].id == "b"
+        // Ctrl+Z restores the deleted node, then the drag before it.
+        press(mut d, .Char('z'), CTRL)
+        let undone = std.sys.Fs.read_regular_bounded(path.clone(), 4096)?
+        let back = vault.canvas.parse(std.text.from_utf8_lossy(undone.view_of())) ?? vault.canvas.Board {}
+        assert back.nodes.len() == 2 && back.nodes[0].x == 40.0
+        press(mut d, .Char('z'), CTRL)
+        let undone2 = std.sys.Fs.read_regular_bounded(path, 4096)?
+        let start = vault.canvas.parse(std.text.from_utf8_lossy(undone2.view_of())) ?? vault.canvas.Board {}
+        assert start.nodes.len() == 2 && start.nodes[0].x == 0.0
+    }
+}
 
 test "every button in the window does its job" {
     provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {

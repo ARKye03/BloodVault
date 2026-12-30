@@ -206,6 +206,14 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         if s.zoomed is .Some(slot) { zoom(th, s, slot, mut v) }
         keys(s, mut v)
     }
+    if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+        let side = if s.side_open { vault.app.SIDE_W } else { 0.0 }
+        v.on_input { move e => match e.kind {
+            .Move => .Send(.CanvasPointer { x: e.x - side, y: e.y - vault.app.TABS_H })
+            .Leave => .Send(.CanvasLeave)
+            _ => .Pass
+        } }
+    }
 }
 
 priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
@@ -248,6 +256,12 @@ priv fn keys(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
     v.key(.Char('\\'), ctrl, .ToggleSide)
     v.key(.Char('g'), ctrl, .ToggleGraph)
     v.key(.Char('j'), both, .ToggleChat)
+    if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) && s.palette is .None && s.dialog is .None {
+        v.key(.Char('v'), ctrl, .CanvasPaste)
+        v.key(.Delete, none, .CanvasDelete)
+        v.key(.Char('z'), ctrl, .CanvasUndo)
+        v.key(.Char('z'), both, .CanvasRedo)
+    }
     v.key(.Char('l'), both, .ToggleTasks)
     v.key(.Char('i'), both, .Templates)
     v.key(.Char('d'), both, .Calendar(0))
@@ -424,6 +438,18 @@ priv fn tree_row(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, i:
             }
             opens(mut v, path, .None, .Tree)
         }
+        .Canvas { path, depth } => {
+            let on = !s.tabs.is_empty() && s.tabs[s.active].path == path
+            let x = 32.0 + std.num.min(depth, 8).to_f32() * 14.0
+            let style = v.style(if on { press(th, 0.0, .Some(tint(th, th.red, 0.13))) } else { press(th, 0.0) })
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(vault.app.TREE_H), style }) { mut v =>
+                if on { fill(mut v, 0.0, 0.0, 3.0, vault.app.TREE_H, rgb(th.red)) }
+                let name = fit(mut v, vault.path.stem(path), w - x - 12.0, 13.0, if on { 1 } else { 0 })
+                put(mut v, name, x, 14.0, w - x - 12.0, 13.0, if on { 1 } else { 0 }, if on { th.text } else { th.soft })
+                put(mut v, "canvas", w - 54.0, 14.0, 44.0, 10.0, 0, th.muted)
+            }
+            opens(mut v, path, .None, .Tree)
+        }
     }
 }
 
@@ -451,6 +477,8 @@ priv fn center(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                 v.text("a", if s.ix.len() == 0 { "This folder has no Markdown notes yet" } else { "No note is open" }, text)
                 v.text("b", "Ctrl+K to search, Ctrl+N for a new note", text)
             }
+        } else if s.tabs[s.active].canvas is .Some(_) {
+            canvas_pane(th, s, s.active, mut v)
         } else {
             toolbar(th, s, mut v)
             if s.find is .Some(f) { find_bar(th, f, mut v) }
@@ -590,6 +618,176 @@ priv fn more_dots(mut v: ui.View<vault.app.Msg>, spare: Vec<(f32, f32, f32)>, in
             }
         })
     }
+}
+
+/// The colour of a JSON Canvas colour code, or `fallback`.
+priv fn canvas_color(th: Look, color: str, fallback: u32) -> ui.Color {
+    let c = color.trim()
+    if c == "1" { return rgb(0xd94b4b) }
+    if c == "2" { return rgb(0xd98236) }
+    if c == "3" { return rgb(0xd6b23c) }
+    if c == "4" { return rgb(0x4aa866) }
+    if c == "5" { return rgb(0x3a9fb5) }
+    if c == "6" { return rgb(0x9a6fd0) }
+    rgb(fallback)
+}
+
+/// The picture uploaded for `name` in `folder`, if it is ready.
+priv fn canvas_shot(s: vault.app.State, folder: str, name: str) -> Option<u64> {
+    if vault.path.find_picture(s.files, folder, name) is .Some(path) {
+        for p in s.pictures { if p.path == path && p.slot != 0 { return .Some(p.slot) } }
+    }
+    .None
+}
+
+/// End-align an image to its lower-right corner. Unlike padding, end alignment can place
+/// the image at negative coordinates when it crosses the top or left edge of the pane.
+pub fn canvas_image(mut v: ui.View<vault.app.Msg>, ix: u64, x: f32, y: f32, w: f32, h: f32, slot: u64) {
+    v.col_ix(ix, ui.Box { w: fixed(x + w), h: fixed(y + h), align: .End, justify: .End }) { mut v =>
+        v.image("image", ui.Size { w, h }, ui.ImageId { raw: slot.to_u32() })
+    }
+}
+
+/// A `.canvas` file: cards, groups and edges, with a camera that pans and zooms.
+priv fn canvas_pane(th: Look, s: vault.app.State, tab: u64, mut v: ui.View<vault.app.Msg>) {
+    let b = s.tabs[tab].canvas ?? vault.canvas.Board {}
+    let cv = s.tabs[tab].canvas_view
+    let (w, h) = s.graph_size()
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("canvas", ui.Box { w: .Fill, h: fixed(h), style: clip }) { mut v =>
+        fill(mut v, 0.0, 0.0, w, h, rgb(th.back))
+        // Edges are drawn first, under the cards.
+        v.canvas("edges", ui.Size { w, h }, { mut c, _t =>
+            for e in b.edges {
+                if b.find(e.from_node) is .Some(fi) && b.find(e.to_node) is .Some(ti) {
+                    let (ax, ay) = b.nodes[fi].anchor(e.from_side)
+                    let (bx, by) = b.nodes[ti].anchor(e.to_side)
+                    let (x0, y0) = cv.screen(ax, ay, w, h)
+                    let (x1, y1) = cv.screen(bx, by, w, h)
+                    let ink = canvas_color(th, e.color, th.muted)
+                    let width = std.num.max(1.0, 1.4 * cv.zoom)
+                    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width, ink, caps: 3 })
+                    if e.to_end != "none" {
+                        let dx = x1 - x0
+                        let dy = y1 - y0
+                        let len = std.f32.sqrt(dx * dx + dy * dy)
+                        if len > 0.1 {
+                            let ux = dx / len
+                            let uy = dy / len
+                            let size = std.num.max(7.0, 9.0 * cv.zoom)
+                            let px = x1 - ux * size
+                            let py = y1 - uy * size
+                            let nx = -uy * size * 0.45
+                            let ny = ux * size * 0.45
+                            c.tri_solid(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(px + nx, py + ny), ui.canvas.Pt.new(px - nx, py - ny), ink, 0)
+                        }
+                    }
+                }
+            }
+        })
+        let plain = rgb(th.surface)
+        let text_ink = rgb(th.body)
+        let muted_ink = rgb(th.muted)
+        let label_size = std.num.max(std.num.min(12.0 * cv.zoom, 20.0), 4.0)
+        for i in 0..b.nodes.len() {
+            let n = b.nodes[i]
+            let (sx0, sy0) = cv.screen(n.x, n.y, w, h)
+            let (sx1, sy1) = cv.screen(n.x + n.width, n.y + n.height, w, h)
+            let rw = sx1 - sx0
+            let rh = sy1 - sy0
+            if sx1 < -2.0 || sy1 < -2.0 || sx0 > w + 2.0 || sy0 > h + 2.0 || rw < 1.0 || rh < 1.0 { continue }
+            let sel = cv.has_selected(n, i.to_u32())
+            let hot = i.to_u32() == cv.hover || sel
+            match n.kind {
+                .Group => {
+                    fill(mut v, sx0, sy0, rw, rh, tint(th, th.wash, 0.05), 8.0)
+                    if hot { fill(mut v, sx0, sy0, rw, 2.0, rgb(th.red), 1.0) }
+                    if !n.label.is_empty() && rh > label_size * 1.4 {
+                        let name = fit(mut v, n.label, std.num.max(rw - 16.0, 20.0), label_size, 1)
+                        let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(sx0 + 8.0, sy0 + 6.0, rw, label_size * 1.4), color: muted_ink, font: ui.Font.sized(label_size, 1) })
+                    }
+                }
+                _ => {
+                    let accent = canvas_color(th, n.color, th.frame)
+                    let outer = if sel { rgb(0x6366f1) } else if hot { rgb(th.red) } else { accent }
+                    fill(mut v, sx0 - 1.0, sy0 - 1.0, rw + 2.0, rh + 2.0, outer, 8.0)
+                    fill(mut v, sx0, sy0, rw, rh, plain, 7.0)
+                    let painted = false
+                    if n.kind is .File && vault.path.is_picture(n.file) {
+                        if canvas_shot(s, folder, n.file) is .Some(slot) && rw >= 4.0 && rh >= 4.0 {
+                            if sx1 > 0.0 && sy1 > 0.0 { canvas_image(mut v, 300000 + i, sx0, sy0, rw, rh, slot) }
+                            painted = true
+                        }
+                    }
+                    if !painted && rh > label_size * 1.4 {
+                        let body = match n.kind {
+                            .Text => n.text.clone()
+                            .File => if n.subpath.is_empty() { n.file.clone() } else { "${n.file} ${n.subpath}" }
+                            .Link => n.url.clone()
+                            .Group => n.label.clone()
+                        }
+                        if !body.is_empty() {
+                            let lines = body.split("\n")
+                            let line_h = label_size * 1.35
+                            let max_lines = std.num.max(((rh - 12.0) / line_h).to_u64(), 1)
+                            let face: u8 = if n.kind is .Text { 0 } else { 1 }
+                            let at = 0
+                            for line in lines {
+                                if at >= max_lines || at.to_f32() * line_h + 4.0 > rh { break }
+                                let raw: str = if line.is_empty() { " " } else { line.clone() }
+                                let shown = fit(mut v, raw, std.num.max(rw - 16.0, 20.0), label_size, face)
+                                let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(sx0 + 8.0, sy0 + 6.0 + at.to_f32() * line_h, rw, line_h), color: if n.kind is .Text { text_ink } else { muted_ink }, font: ui.Font.sized(label_size, face) })
+                                at += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Selection overlays sit above every image card, in node order.
+        v.col_ix(400000, ui.Box { w: .Fill, h: fixed(h) }) { mut v =>
+            let indigo = rgb(0x6366f1)
+            let wash = ui.Color.from_rgb(0x6366f1, 0.1)
+            for i in 0..b.nodes.len() {
+                let n = b.nodes[i]
+                if !cv.has_selected(n, i.to_u32()) { continue }
+                let (sx0, sy0) = cv.screen(n.x, n.y, w, h)
+                let (sx1, sy1) = cv.screen(n.x + n.width, n.y + n.height, w, h)
+                let rw = sx1 - sx0
+                let rh = sy1 - sy0
+                if sx1 < 0.0 || sy1 < 0.0 || sx0 > w || sy0 > h || rw <= 0.0 || rh <= 0.0 { continue }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(sx0, sy0, rw, rh), fill: wash, radius: 7.0,
+                    border_w: 2.0, border_color: indigo
+                })
+            }
+            if cv.grip && !cv.panning && cv.lasso && cv.dragged {
+                let x = std.num.min(cv.gx, cv.px)
+                let y = std.num.min(cv.gy, cv.py)
+                let rw = std.f32.abs(cv.px - cv.gx)
+                let rh = std.f32.abs(cv.py - cv.gy)
+                if rw > 0.0 && rh > 0.0 {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(x, y, rw, rh), fill: wash, radius: 2.0,
+                        border_w: 1.5, border_color: indigo
+                    })
+                }
+            }
+        }
+        put(mut v, "${b.nodes.len()} cards, ${b.edges.len()} links", 16.0, 18.0, 260.0, 12.5, 1, th.soft)
+        put(mut v, "Click to select, drag to move or lasso, Delete to remove", 16.0, h - 16.0, 460.0, 12.0, 0, th.muted)
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks: _ } => .Send(.CanvasPress { x: e.x, y: e.y, pan: false, shift: e.mods.shift })
+        .Down { button: .Middle, clicks: _ } => .Send(.CanvasPress { x: e.x, y: e.y, pan: true, shift: false })
+        .Move => .Send(.CanvasMove { x: e.x, y: e.y })
+        .Up { button: .Left } => if !cv.panning { .Send(.CanvasRelease { x: e.x, y: e.y }) } else { .Pass }
+        .Up { button: .Middle } => if cv.panning { .Send(.CanvasRelease { x: e.x, y: e.y }) } else { .Pass }
+        .Wheel { dx, dy, precise: _ } => .Send(.CanvasWheel { x: e.x, y: e.y, dx, dy, zoom: e.mods.ctrl || e.mods.cmd })
+        .Leave => .Send(.CanvasLeave)
+        _ => .Pass
+    } }
 }
 
 /// The graph of the vault: drag to move, wheel to zoom, click a point to open its note.
@@ -1607,7 +1805,7 @@ priv fn status(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
         let right = s.w - 16.0
         if !s.tabs.is_empty() {
             let t = s.active
-            let label = if s.tabs[t].mode == .Read && s.tabs[t].board is .Some(b) && s.find is .None {
+            let label = if s.tabs[t].canvas is .Some(_) { s.canvas_zoom_label() } else if s.tabs[t].mode == .Read && s.tabs[t].board is .Some(b) && s.find is .None {
                 if b.lanes.len() > b.visible(s.panes().read) { "Shift + wheel for more columns" } else { "Drag cards to move them" }
             } else if s.tabs[t].mode == .Read { "${grouped(s.tabs[t].words)} words" } else {
                 let (from, _to) = vault.edit.line_bounds(s.tabs[t].buf.text, s.tabs[t].buf.caret)
