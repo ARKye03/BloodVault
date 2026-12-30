@@ -9,7 +9,7 @@
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
 
-A native app for folders of Markdown notes, written in [Blood](https://github.com/anomalyco/blood). It opens an Obsidian vault as it is: plain `.md` files, `[[wikilinks]]`, `#tags` and YAML frontmatter. One executable, no browser engine, no account.
+A native app for folders of Markdown notes, written in [Blood](https://github.com/anomalyco/blood). It opens an Obsidian vault as it is: plain `.md` and `.markdown` files, `[[wikilinks]]`, `#tags` and YAML frontmatter. One executable, no browser engine, no account.
 
 ![A note with its backlinks and tags](docs/vault.png)
 
@@ -68,6 +68,18 @@ Type `[[` and it offers the notes of the vault. `![[` offers pictures. Notes are
 
 ![Split view](docs/editor.png)
 
+Open `Ctrl+P` and choose **Outline of this note** to filter the headings in the current buffer. Links such as `[[Plan#Week#Monday]]`, `[[#Monday]]`, `[[Plan#^decision]]` and `[Monday](Plan.md#Monday)` jump to the requested section or block.
+
+Reading view hides paired `%%comments%%` and trailing block IDs, highlights `==marked text==` and lists single-line footnote definitions below the note. Comments are still part of the Markdown file and searchable text. They are visible if you share the source.
+
+Paste a clipboard PNG into the editor with `Ctrl+V` on desktops that support image clipboard access. BloodVault writes a new attachment and inserts its wiki link. It reads `attachmentFolderPath` from `.obsidian/app.json` and defaults to the vault root. Undo removes the link and leaves the file in place.
+
+### Local recovery
+
+Before replacing a note, BloodVault saves the previous bytes once per five-minute interval. Open `Ctrl+P`, choose **Recover a previous version of this note** and pick a time to open a separate copy. History is keyed by vault and note path. Moving a note starts a new history at the destination.
+
+The files are plain Markdown in the user configuration directory under `BloodVault/recovery` (`%APPDATA%\BloodVault\recovery` on Windows). Opening the vault or browsing its history removes copies at least seven days old. If writing a recovery copy fails, the editor keeps the draft open. The 8 MiB note limit includes the byte order mark and line endings.
+
 ## Tasks, daily notes and templates
 
 Open the month with the calendar icon or `Ctrl+Shift+D`. Dots mark existing daily notes. Click a date to open it or create it from the configured template. Today and `Ctrl+D` go straight to the current day. The calendar reads Daily Notes, daily overrides in Periodic Notes and Calendar's explicit first weekday. The fallback is Monday.
@@ -110,9 +122,9 @@ Mermaid flowcharts:
 
 ## Folders and note embeds
 
-Use `Ctrl+Shift+N` or the New folder command to create a folder. Right-click a folder in the sidebar to rename, move or delete it. Deletion asks for confirmation and moves the entire folder to `.trash`. Moving folders updates open tabs. Paths written inside notes are left alone.
+Use `Ctrl+Shift+N` or the New folder command to create a folder. Right-click a folder in the sidebar to rename, move or delete it. Deletion asks for confirmation and moves the entire folder to `.trash`. Moving a folder updates open tabs and rewrites resolved wiki and inline Markdown links. BloodVault skips code examples and reports any notes it could not update.
 
-Put `![[Note]]` on its own line to show the saved note. The title opens the source. Task boxes belong to that source. Only one level expands, so a reference back to the first note stays a link.
+Put `![[Note]]` or `![[Note#Heading]]` on its own line to show a saved note or section. The title opens the source. Task boxes belong to that source. Only one level expands, so a reference back to the first note stays a link.
 
 ## Graph and pictures
 
@@ -182,9 +194,29 @@ Attachments are limited to 32 KiB each. A chat holds up to 40 replies and each r
 
 ## Download
 
-Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. There is no installer. It needs 64-bit Windows and nothing else installed. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
+Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. This standalone download does not update itself. It needs 64-bit Windows and nothing else installed. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
 
 The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and macOS (Apple Silicon, 15 or newer, not signed). They are experimental: CI builds them and they pass the tests, but nobody has used them by hand yet. Each one has a `README.txt` with how to run it. On Linux the folder picker and web links do not work yet, so give the folder on the command line.
+
+### Windows installation and automatic updates
+
+Download [Install-BloodVault.ps1](https://github.com/DevModee/BloodVault/releases/latest/download/Install-BloodVault.ps1) from the official release. Review the script and compare its SHA-256 with the release checksums. From that directory in PowerShell, run the following with your own vault path.
+
+```powershell
+.\Install-BloodVault.ps1 -AutoUpdate -Associate -DefaultVault "$HOME\Documents\Notes"
+```
+
+The script installs the latest stable Windows build under `%LOCALAPPDATA%\Programs\BloodVault` and adds a Start menu shortcut for the current user. All three switches are optional.
+
+- `-AutoUpdate` schedules a check at sign-in and daily at noon. The task queries GitHub for the latest stable release of this repository. It checks the executable against the SHA-256 supplied by GitHub and checks its version before replacing the old file, kept as `bloodvault.previous`. If the app is running, the task waits until the next check. It sends no notes or vault paths. To stop checks, disable the task named **BloodVault Update** followed by your user SID in Task Scheduler.
+- `-Associate` registers the app for `.md` and `.markdown`. An existing Windows default may still take priority. To change it, choose BloodVault under **Settings > Apps > Default apps** for each extension.
+- `-DefaultVault` pins a startup folder in `%APPDATA%\BloodVault\default-vault.txt`. Delete that settings file to resume opening the last folder.
+
+### Opening a note
+
+Pass a folder or a note path on the command line. Opening a note selects it inside the nearest folder containing `.obsidian`. For a loose file the app indexes its containing folder, including subfolders. A file argument takes precedence over the pinned folder.
+
+In dark mode, vaults with the `aeros-editorial` snippet enabled in Obsidian use a native palette with amber accents, colored folder markers and heading styles. BloodVault does not execute CSS.
 
 ## Build
 
@@ -195,7 +227,7 @@ blood build -o dist/bloodvault.exe
 dist/bloodvault.exe path/to/vault
 ```
 
-Without a folder it opens the last one, or asks. Run the tests with `blood test src`.
+With no arguments it opens the pinned folder, the last folder or the folder picker. Run the tests with `blood test src`.
 
 A program built that way needs the Visual C++ runtime on the PC that runs it. The released one is built with `python tools/build_release.py`, which links that part in.
 
@@ -241,20 +273,29 @@ Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0
 
 ## What stays inside the folder
 
-Every path goes through one function that refuses `..`, absolute paths, drive letters, alternate streams and device names. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
+File operations refuse parent segments, absolute paths, drive letters, alternate streams and device names. Relative links like `[note](../Note.md)` resolve against the index only when the destination is still inside the vault. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. BloodVault only makes network requests when you send a message in [optional chat](#optional-chat). Outside the vault it writes the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The optional Windows updater contacts GitHub separately. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 
-- Not here yet: sync, canvas files, block references and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
+- Not here yet: sync, canvas files and Mermaid diagrams other than flowcharts, pies and `xychart-beta`.
 - Most Obsidian plugins do not run. Only commands that edit the open note do, and there is no browser inside.
+- Search ignores accents on Latin letters, including Romanian, Czech and Vietnamese. Paths keep their accents.
 - Formulas cover the everyday part of TeX, not all of it.
 - Changes made by other programs are read when the window gets the focus back, or with `F5`. Saving checks the file on disk every time.
 - Reading a large folder again and opening very large pictures happen on the window's thread, so it can pause for a moment.
 - The graph draws up to a few thousand links one by one. In a larger vault it draws a sample of them, and all the links of the point under the pointer.
 - Windows x64 is the build in daily use. The Linux and macOS builds are experimental.
 - Blood itself is before 1.0 and calls its Windows UI experimental.
+
+## Contributors
+
+Thanks to [RazorCMV](https://github.com/RazorCMV) for testing BloodVault with multilingual notes and sharing steps to reproduce [editor and indexing bugs](https://github.com/DevModee/BloodVault/issues?q=is%3Aissue+author%3ARazorCMV).
+
+[be9hop](https://github.com/be9hop) proposed [folder management, heading and block navigation, and note embeds](https://github.com/DevModee/BloodVault/pull/1). [mikesmullin](https://github.com/mikesmullin) proposed [JSON Canvas support](https://github.com/DevModee/BloodVault/pull/2).
+
+See [everyone who has contributed code](https://github.com/DevModee/BloodVault/graphs/contributors) or [learn how to contribute](CONTRIBUTING.md).
 
 ## License
 
