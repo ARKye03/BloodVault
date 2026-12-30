@@ -108,3 +108,11 @@ pub fn Index.retarget(ix: Index, from: u32, id: u32, new_path: str) -> (str, u64
     let after = vault.folders.projected(ix, before, new_path)
     vault.folders.rewrite(ix, after, [], [], from.to_u64(), before, new_path) ?? (ix.notes[from.to_u64()].text.clone(), 0)
 }
+
+test "exact spelling wins when the filesystem holds both Unicode forms" {
+    let ix = build([Note.new("Home.md", ""), Note.new("é.md", ""), Note.new("e\u{301}.md", "")], [])
+    let home = ix.find_path("Home.md") ?? NONE
+    assert path_of(ix, ix.resolve("é", home)) == "é.md"
+    assert path_of(ix, ix.resolve("e\u{301}", home)) == "e\u{301}.md"
+    assert path_of(ix, ix.resolve("./é", home)) == "é.md"
+}

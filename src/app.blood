@@ -1120,7 +1120,10 @@ priv fn State.go(mut s: State, name: str, fresh: bool) {
         s.open(path, fresh, .None, true)
         return
     }
-    if vault.path.clean_note(name) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
+    let target = if name.starts_with("./") || name.starts_with("../") {
+        vault.path.relative(vault.path.folder(s.active_path()), name) ?? ""
+    } else { name.clone() }
+    if vault.path.clean_note(target) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
     else { s.say("\"$name\" is not a name a note can have", true) }
 }
 
