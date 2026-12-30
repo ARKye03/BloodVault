@@ -52,8 +52,8 @@ priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
     sh.window_with(.Main, title, ui.app.WindowSpec {
         theme: if s.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
         kind: .Standard {
-            initial_size: ui.app.Size { w: s.w, h: s.h }
-            min: .Some(ui.app.Size { w: 720.0, h: 420.0 })
+            initial_size: ui.Size { w: s.w, h: s.h }
+            min: .Some(ui.Size { w: 720.0, h: 420.0 })
             close: .Ask
         }
     })
