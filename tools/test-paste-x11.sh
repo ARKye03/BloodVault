@@ -14,16 +14,26 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 window=$(timeout 30s xdotool search --sync --onlyvisible --name 'PasteTest.*BloodVault' | head -1)
 xdotool windowfocus --sync "$window"
-sleep 1
+sleep 2
 xclip -selection clipboard -target image/png -in < "$root/input.png"
+xclip -selection clipboard -target image/png -out | cmp "$root/input.png" -
 xdotool key --delay 100 ctrl+e
-sleep 0.5
+sleep 1
+xdotool mousemove --window "$window" 540 180 click 1
 xdotool key --delay 100 ctrl+v
+sleep 1
+xdotool key --delay 100 ctrl+s
 for i in {1..50}; do
     if grep -Fq '![[assets/' "$vault/Note.md"; then break; fi
     sleep 0.2
 done
 cat "$vault/Note.md"
+if ! grep -Fq '![[assets/' "$vault/Note.md"; then
+    find "$root" -type f -name 'tabs-*' -print -exec cat {} \;
+    find "$vault" -type f
+    import -window root shot-linux.png
+    exit 1
+fi
 files=("$vault"/assets/*.png)
 test "${#files[@]}" -eq 1
 cmp "$root/input.png" "${files[0]}"
