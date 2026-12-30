@@ -25,7 +25,8 @@ test "a busy Radeon worker gets one bounded run of frames" {
     assert !idle.redraw(1900)
 }
 
-test "only a folder or nothing opens the window" {
+test "a note or folder opens the window" {
+    assert parse(["D:/Notes/a b.markdown"]) == .Open { folder: "D:/Notes/a b.markdown" }
     assert parse([]) == .Open { folder: "" }
     assert parse(["C:/notes"]) == .Open { folder: "C:/notes" }
     assert parse(["--version"]) == .Version
