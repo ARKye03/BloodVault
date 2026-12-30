@@ -1604,6 +1604,23 @@ test "a root folder move leaves explicit relative links alone" {
     }
 }
 
+test "an explicit relative markdown anchor stays in the source folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        put(root, "work/A.md", "[plan](./B.markdown#Plan)")?
+        put(root, "work/B.markdown", "# Plan\nlocal")?
+        put(root, "B.markdown", "# Plan\noutside")?
+        let s = vault.app.State.new()
+        s.loaded(root, vault.disk.load(root)?)
+        send(mut s, .Idle)
+        send(mut s, .Open { path: "work/A.md", fresh: false, line: .None })
+        send(mut s, .Link { at: 0, fresh: false })
+        assert on(s) == "work/B.markdown"
+    }
+}
+
 test "opening a missing relative link creates the note beside its source" {
     provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
         let tmp = std.r#test.TempDir.with_prefix("bv")?
