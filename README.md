@@ -74,7 +74,7 @@ Reading view hides paired `%%comments%%` and trailing block IDs, highlights `==m
 
 Paste a clipboard PNG into the editor with `Ctrl+V` on desktops that support image clipboard access. BloodVault writes a new attachment and inserts its wiki link. It reads `attachmentFolderPath` from `.obsidian/app.json` and defaults to the vault root. Undo removes the link and leaves the file in place.
 
-On Linux, builds from `main` use `wl-paste` (from `wl-clipboard`) on Wayland or `xclip` on X11 for PNG paste in notes and Canvas. The 0.7.1 Linux download predates this support.
+On Linux, version 0.7.2 uses `wl-paste` (from `wl-clipboard`) on Wayland or `xclip` on X11 for PNG paste in notes and Canvas.
 
 ### Local recovery
 
@@ -130,7 +130,7 @@ Put `![[Note]]` or `![[Note#Heading]]` on its own line to show a saved note or s
 
 ## JSON Canvas
 
-The development branch includes JSON Canvas support from [mikesmullin](https://github.com/DevModee/BloodVault/pull/2). Open a `.canvas` file in the sidebar to zoom, pan, move or resize nodes, delete a selection or paste a picture. Board edits are saved to the original file. After an external edit, refresh with `F5`. Reloading the external version clears that board's undo and redo history. If saving conflicts, use `Ctrl+S` to choose a version before closing.
+Version 0.7.2 includes JSON Canvas support from [mikesmullin](https://github.com/DevModee/BloodVault/pull/2). Open a `.canvas` file in the sidebar to zoom, pan, move or resize nodes, delete a selection or paste a picture. Board edits are saved to the original file. After an external edit, refresh with `F5`. Reloading the external version clears that board's undo and redo history. If saving conflicts, use `Ctrl+S` to choose a version before closing.
 
 ## Graph and pictures
 
