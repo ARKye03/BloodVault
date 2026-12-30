@@ -105,3 +105,21 @@ test "a click after a Markdown link skips a repeated word in its hidden address"
     }
     assert seen
 }
+
+test "a double click skips the same word inside a hidden comment" {
+    let n = lay("# Intro\n\nSee %%plan vechi%% plan", 0)
+    for k in n.live.tail..n.page.lines.len() {
+        for g in n.page.lines[k].segs {
+            if !g.text.contains("plan") { continue }
+            let y = n.page.lines[k].y + n.live.dy + 10.0
+            let x = g.x + find(g.text, "plan").to_f32() * 7.5
+            let (at, _) = vault.live.hit(n.text, n.live, n.page, n.fenced, x + 1.0, y)
+            let buf = vault.edit.Buffer.new(n.text.clone())
+            buf.select_word(at)
+            buf.insert("proiect")
+            assert buf.text == "# Intro\n\nSee %%plan vechi%% proiect"
+            return
+        }
+    }
+    assert false
+}
