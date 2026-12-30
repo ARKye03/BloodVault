@@ -49,10 +49,20 @@ pub fn locate(text: str, part: str) -> Option<md.Span> {
 }
 
 priv fn single(text: str, part: str) -> Option<md.Span> {
-    let base = vault.scan.body_start(text)
     let block = part.starts_with("^")
     if block && (part.len() == 1 || part.contains(" ")) { return .None }
-    let key = vault.scan.fold(part)
+    let exact = section(text, part, block, false)
+    if block || exact.is_some() { return exact }
+    section(text, part, false, true)
+}
+
+priv fn heading_key(text: str, loose: bool) -> str {
+    if loose { vault.scan.fold(text) } else { vault.scan.name_key(text) }
+}
+
+priv fn section(text: str, part: str, block: bool, loose: bool) -> Option<md.Span> {
+    let base = vault.scan.body_start(text)
+    let key = heading_key(part, loose)
     let found: Option<md.Span> = .None
     let rank: u64 = 0
     md.parse_events(text[base..text.len()].clone(), .Gfm) { batch, mut _inl =>
@@ -65,7 +75,7 @@ priv fn single(text: str, part: str) -> Option<md.Span> {
                     if rank > 0 && level <= rank {
                         if found is .Some(section) { found = .Some(md.Span { start: section.start, end: start }) }
                         rank = 0
-                    } else if rank == 0 && vault.scan.fold(std.text.from_utf8_lossy(title.slice(batch.text)).trim()) == key {
+                    } else if rank == 0 && heading_key(std.text.from_utf8_lossy(title.slice(batch.text)).trim(), loose) == key {
                         found = .Some(md.Span { start, end: text.len() })
                         rank = level
                     }
