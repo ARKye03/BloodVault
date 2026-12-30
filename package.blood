@@ -5,7 +5,7 @@ Package {
     windows: Windows { icon: "docs/bloodvault.ico", product: "BloodVault", description: "BloodVault" }
     src: "src"
     entry: "vault.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.27"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
     // The app has a window of its own, so Windows should not add a console.
     // Native helpers and the JavaScript engine that runs Obsidian plugins.
@@ -20,6 +20,7 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "md", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "syntax", source: .Blood }

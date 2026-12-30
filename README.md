@@ -226,7 +226,7 @@ In dark mode, vaults with the `aeros-editorial` snippet enabled in Obsidian use 
 
 ## Build
 
-You need Blood 0.0.25, and Clang and LLD 22 for the UI package, the plugin engine and the native file creation time helper. Chat uses WinHTTP on Windows and libcurl on macOS and Linux. On Ubuntu, install `libcurl4-openssl-dev` to build.
+You need Blood 0.0.27, and Clang and LLD 22 for the UI package, the plugin engine and the native file creation time helper. Chat uses WinHTTP on Windows and libcurl on macOS and Linux. On Ubuntu, install `libcurl4-openssl-dev` to build.
 
 ```sh
 blood build -o dist/bloodvault.exe
