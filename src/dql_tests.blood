@@ -56,3 +56,9 @@ test "frontmatter with a byte order mark keeps its file size and tag" {
     assert q.rows.len() == 1
     assert q.rows[0].cells[0] == "${body.len()}"
 }
+
+test "unresolved links keep letters distinct even when search folds them" {
+    let ix = vault.index.build([vault.index.Note.new("A.md", "[[łuk]]")], [])
+    assert vault.dql.run(ix, "LIST FROM [[Łuk]]").rows.len() == 1
+    assert vault.dql.run(ix, "LIST FROM [[luk]]").rows.is_empty()
+}

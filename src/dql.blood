@@ -354,7 +354,7 @@ priv fn Plan.eval(p: Plan, ix: vault.index.Index, fields: Vec<vault.scan.Field>,
         }
         "link" => {
             if ix.resolve(s, vault.index.NONE) is .Some(id) { return flag(note.to.contains(id)) }
-            return flag(note.keys.contains(vault.scan.fold(s)))
+            return flag(note.keys.contains(vault.index.link_key(s)))
         }
         "out" => {
             if ix.resolve(s, vault.index.NONE) is .Some(id) { return flag(ix.notes[id.to_u64()].to.contains(r.id)) }

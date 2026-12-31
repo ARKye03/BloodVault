@@ -112,7 +112,7 @@ priv fn unaccent(ch: str) -> u8 {
     if "ìíîïĩīĭįǐȉȋḭḯỉị".contains(ch) { return 'i' }
     if "ĵǰ".contains(ch) { return 'j' }
     if "ķǩḱḳḵ".contains(ch) { return 'k' }
-    if "ĺļľḷḹḻḽ".contains(ch) { return 'l' }
+    if "łĺļľḷḹḻḽ".contains(ch) { return 'l' }
     if "ḿṁṃ".contains(ch) { return 'm' }
     if "ñńņňǹṅṇṉṋ".contains(ch) { return 'n' }
     if "òóôõöōŏőơǒǫǭȍȏȫȭȯȱṍṏṑṓọỏốồổỗộớờởỡợ".contains(ch) { return 'o' }
