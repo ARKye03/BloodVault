@@ -202,21 +202,23 @@ Attachments are limited to 32 KiB each. A chat holds up to 40 replies and each r
 
 ## Download
 
-Get `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it. This standalone download does not update itself. It needs 64-bit Windows and nothing else installed. The file is not signed, so SmartScreen may warn the first time. Its SHA-256 is in the release.
+On 64-bit Windows, use the [installer](#windows-installation-and-automatic-updates) for automatic updates. For a portable copy, download `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it directly. Portable copies need manual updates. The file is unsigned, so SmartScreen may warn the first time. Its SHA-256 is in the release.
 
 The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and macOS (Apple Silicon, 15 or newer, not signed). They are experimental: CI builds them and they pass the tests, but nobody has used them by hand yet. Each one has a `README.txt` with how to run it. On Linux the folder picker and web links do not work yet, so give the folder on the command line.
 
 ### Windows installation and automatic updates
 
-Download [Install-BloodVault.ps1](https://github.com/DevModee/BloodVault/releases/latest/download/Install-BloodVault.ps1) from the official release. Review the script and compare its SHA-256 with the release checksums. From that directory in PowerShell, run the following with your own vault path.
+Download [Install-BloodVault.ps1](https://github.com/DevModee/BloodVault/releases/latest/download/Install-BloodVault.ps1) from the official release. Review the script and compare its SHA-256 with the release checksums. From that directory in PowerShell, run
 
 ```powershell
-.\Install-BloodVault.ps1 -AutoUpdate -Associate -DefaultVault "$HOME\Documents\Notes"
+.\Install-BloodVault.ps1
 ```
 
-The script installs the latest stable Windows build under `%LOCALAPPDATA%\Programs\BloodVault` and adds a Start menu shortcut for the current user. All three switches are optional.
+The script installs the latest stable Windows build under `%LOCALAPPDATA%\Programs\BloodVault` and adds a Start menu shortcut for the current user. **Automatic updates are on by default.** If you installed an earlier version without updates, run the new installer once to enable them.
 
-- `-AutoUpdate` schedules a check at sign-in and daily at noon. The task queries GitHub for the latest stable release of this repository. It checks the executable against the SHA-256 supplied by GitHub and checks its version before replacing the old file, kept as `bloodvault.previous`. If the app is running, the task waits until the next check. It sends no notes or vault paths. To stop checks, disable the task named **BloodVault Update** followed by your user SID in Task Scheduler.
+At sign-in and daily at noon, a scheduled task checks GitHub for the latest stable release. It verifies the executable's SHA-256 and version before replacing the old file, kept as `bloodvault.previous`. If the app is running, the task waits until the next check. It sends no notes or vault paths.
+
+- `-NoAutoUpdate` skips scheduling or disables an existing update task. You can also disable **BloodVault Update** followed by your user SID in Task Scheduler. Reinstalling keeps a disabled task off. Use `-AutoUpdate` to turn it back on.
 - `-Associate` registers the app for `.md` and `.markdown`. An existing Windows default may still take priority. To change it, choose BloodVault under **Settings > Apps > Default apps** for each extension.
 - `-DefaultVault` pins a startup folder in `%APPDATA%\BloodVault\default-vault.txt`. Delete that settings file to resume opening the last folder.
 
@@ -283,7 +285,7 @@ Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0
 
 File operations refuse parent segments, absolute paths, drive letters, alternate streams and device names. Relative links like `[note](../Note.md)` resolve against the index only when the destination is still inside the vault. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The optional Windows updater contacts GitHub separately. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The [Windows updater](#windows-installation-and-automatic-updates) contacts GitHub separately unless disabled. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 

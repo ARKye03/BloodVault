@@ -1,7 +1,8 @@
 # Per-user Windows x64 installer and scheduled updater for the official release.
 [CmdletBinding(DefaultParameterSetName='Install')]
 param(
-    [Parameter(ParameterSetName='Install')][switch]$AutoUpdate,
+    [Parameter(ParameterSetName='Install')][switch]$AutoUpdate = $true,
+    [Parameter(ParameterSetName='Install')][switch]$NoAutoUpdate,
     [Parameter(ParameterSetName='Install')][switch]$Associate,
     [Parameter(ParameterSetName='Install')][string]$DefaultVault,
     [Parameter(ParameterSetName='Update',Mandatory)][switch]$UpdateOnly,
@@ -76,11 +77,23 @@ function Update-BloodVault {
     }
 }
 
-function Register-BloodVaultUpdater {
-    $script = Join-Path $dir 'Install-BloodVault.ps1'
-    if ($PSCommandPath -ne $script) { Copy-Item -LiteralPath $PSCommandPath -Destination $script -Force }
+function Set-BloodVaultUpdater([bool]$Enabled, [bool]$Explicit) {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent()
     $name = 'BloodVault Update ' + $user.User.Value
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue
+    if (!$Enabled) {
+        if ($task -and $task.Settings.Enabled) {
+            Disable-ScheduledTask -InputObject $task | Out-Null
+        }
+        Write-Output 'Automatic updates are off.'
+        return
+    }
+    if (!$Explicit -and $task -and !$task.Settings.Enabled) {
+        Write-Output 'Keeping automatic updates off. Use -AutoUpdate to enable them.'
+        return
+    }
+    $script = Join-Path $dir 'Install-BloodVault.ps1'
+    if ($PSCommandPath -ne $script) { Copy-Item -LiteralPath $PSCommandPath -Destination $script -Force }
     $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $action = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $script + '" -UpdateOnly')
     $login = New-ScheduledTaskTrigger -AtLogOn -User $user.Name
@@ -88,6 +101,7 @@ function Register-BloodVaultUpdater {
     $principal = New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
     Register-ScheduledTask -TaskName $name -Action $action -Trigger @($login,$daily) -Principal $principal -Settings $settings -Force | Out-Null
+    Write-Output 'Automatic updates are on. BloodVault checks at sign-in and daily at noon.'
 }
 
 function Register-BloodVaultMarkdown {
@@ -107,6 +121,9 @@ function Register-BloodVaultMarkdown {
 }
 
 if (![Environment]::Is64BitOperatingSystem) { throw 'BloodVault requires 64-bit Windows.' }
+if ($NoAutoUpdate -and $PSBoundParameters.ContainsKey('AutoUpdate') -and $AutoUpdate) {
+    throw 'Choose either -AutoUpdate or -NoAutoUpdate.'
+}
 if ($DefaultVault) {
     $folder = Get-Item -LiteralPath $DefaultVault
     if (!$folder.PSIsContainer -or $folder.PSProvider.Name -ne 'FileSystem') { throw 'Choose a vault folder.' }
@@ -124,4 +141,4 @@ $shortcut.TargetPath = $exe
 $shortcut.WorkingDirectory = $dir
 $shortcut.Save()
 if ($Associate) { Register-BloodVaultMarkdown }
-if ($AutoUpdate) { Register-BloodVaultUpdater }
+Set-BloodVaultUpdater -Enabled ($AutoUpdate -and !$NoAutoUpdate) -Explicit $PSBoundParameters.ContainsKey('AutoUpdate')
