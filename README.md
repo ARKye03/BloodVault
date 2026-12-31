@@ -310,6 +310,10 @@ Only `http` and `https` links open, in your browser. `javascript:`, `file:` and 
 - Windows x64 is the build in daily use. The Linux and macOS builds are experimental.
 - Blood itself is before 1.0 and calls its Windows UI experimental.
 
+## Sponsors
+
+Inference supported by [bf16.ai](https://bf16.ai)
+
 ## Contributors
 
 Thanks to [RazorCMV](https://github.com/RazorCMV) for testing BloodVault with multilingual notes and sharing steps to reproduce [editor and indexing bugs](https://github.com/DevModee/BloodVault/issues?q=is%3Aissue+author%3ARazorCMV).
