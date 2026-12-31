@@ -28,10 +28,17 @@ sleep 2
 xdotool key --delay 100 ctrl+shift+o
 until_true calls 1 || fail 'the picker was not asked for'
 sleep 1.5
-# After a cancel the picker opens again.
-echo "file://$root/Caf%C3%A9%20100%25%20notes" > "$root/answer"
+# A portal that dies with the dialog open does not leave the picker stuck.
+echo hang > "$root/answer"
 xdotool key --delay 100 ctrl+shift+o
 until_true calls 2 || fail 'the picker did not open again after a cancel'
+kill "$portal"
+python3 "$here/fake-portal.py" "$root/calls" "$root/answer" &
+portal=$!
+sleep 2
+echo "file://$root/Caf%C3%A9%20100%25%20notes" > "$root/answer"
+xdotool key --delay 100 ctrl+shift+o
+until_true calls 3 || fail 'the picker did not open again after the portal died'
 grep -Fxq 'Open a folder of notes|directory=True' "$root/calls" || fail 'the picker did not ask for a folder'
 until_true xdotool search --name '100% notes.*BloodVault' > /dev/null || fail 'the chosen folder did not open'
 sleep 2

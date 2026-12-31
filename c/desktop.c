@@ -1,5 +1,5 @@
 /* Opens web links and the folder picker on Linux, where Blood's ui.desktop is a stub.
- * The picker waits on a worker thread, so the window keeps answering the desktop. */
+ * Both wait on worker threads, so the window keeps answering the desktop. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -37,14 +37,31 @@ static int detach(void *(*run)(void *), void *arg) {
     return 0;
 }
 
-static void *reap(void *arg) {
-    waitpid((pid_t)(intptr_t)arg, NULL, 0);
+typedef struct { pid_t pid; int32_t tag; } Opener;
+static atomic_int openers_watched, openers_failed;
+
+/* xdg-open may stay alive as long as the browser, so only a failure in the first seconds counts. */
+static void *watch_opener(void *arg) {
+    Opener job = *(Opener *)arg;
+    free(arg);
+    int status = 0;
+    pid_t got = 0;
+    for (int i = 0; i < 100 && got == 0; i++) {
+        nanosleep(&(struct timespec){ .tv_nsec = 50 * 1000 * 1000 }, NULL);
+        got = waitpid(job.pid, &status, WNOHANG);
+    }
+    if (got == job.pid && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) atomic_fetch_or(&openers_failed, job.tag);
+    atomic_fetch_sub(&openers_watched, 1);
+    if (got == 0) waitpid(job.pid, NULL, 0);
     return NULL;
 }
 
-int32_t bv_desktop_open_url(const uint8_t *url, size_t len) {
+/* Starts xdg-open. A failure after this returns shows up as `tag`, one bit, in bv_desktop_open_poll. */
+int32_t bv_desktop_open_url(const uint8_t *url, size_t len, int32_t tag) {
+    Opener *job = malloc(sizeof(*job));
+    if (!job) return -1;
     char *text = malloc(len + 1);
-    if (!text) return -1;
+    if (!text) { free(job); return -1; }
     memcpy(text, url, len);
     text[len] = 0;
     char *argv[] = { "xdg-open", text, NULL };
@@ -56,22 +73,22 @@ int32_t bv_desktop_open_url(const uint8_t *url, size_t len) {
     posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
     posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-    pid_t pid;
-    int failed = posix_spawnp(&pid, "xdg-open", &files, &attr, argv, environ);
+    int failed = posix_spawnp(&job->pid, "xdg-open", &files, &attr, argv, environ);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     free(text);
-    if (failed) return -1;
-    /* xdg-open may stay alive as long as the browser, so only an early failure is reported. */
-    for (int i = 0; i < 50; i++) {
-        int status;
-        pid_t got = waitpid(pid, &status, WNOHANG);
-        if (got == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
-        if (got < 0) return 0;
-        nanosleep(&(struct timespec){ .tv_nsec = 10 * 1000 * 1000 }, NULL);
-    }
-    detach(reap, (void *)(intptr_t)pid);
+    if (failed) { free(job); return -1; }
+    job->tag = tag;
+    atomic_fetch_add(&openers_watched, 1);
+    if (detach(watch_opener, job) != 0) { atomic_fetch_sub(&openers_watched, 1); free(job); }
     return 0;
+}
+
+/* The tags that failed since the last call, or -1 when none did and none is being watched. */
+int32_t bv_desktop_open_poll(void) {
+    int watched = atomic_load(&openers_watched);
+    int failed = atomic_exchange(&openers_failed, 0);
+    return failed || watched ? failed : -1;
 }
 
 static int hex(char c) {
@@ -137,10 +154,21 @@ static int response(DBusMessage *msg) {
     return PICK_FAILED;
 }
 
+/* Whether the portal that took the request has left the bus, so no Response will come. */
+static int portal_gone(DBusMessage *msg, const char *owner) {
+    const char *name, *before, *after;
+    return dbus_message_is_signal(msg, DBUS_INTERFACE_DBUS, "NameOwnerChanged") &&
+           dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &before,
+                                 DBUS_TYPE_STRING, &after, DBUS_TYPE_INVALID) &&
+           strcmp(name, PORTAL) == 0 && strcmp(before, owner) == 0;
+}
+
 static int pick(DBusConnection *conn) {
     /* Listen before asking, so a quick answer is not missed. */
     dbus_bus_add_match(conn, "type='signal',sender='" PORTAL "',"
                              "interface='org.freedesktop.portal.Request',member='Response'", NULL);
+    dbus_bus_add_match(conn, "type='signal',sender='" DBUS_SERVICE_DBUS "',interface='" DBUS_INTERFACE_DBUS "',"
+                             "member='NameOwnerChanged',arg0='" PORTAL "'", NULL);
     DBusMessage *call = dbus_message_new_method_call(PORTAL, "/org/freedesktop/portal/desktop",
                                                      "org.freedesktop.portal.FileChooser", "OpenFile");
     if (!call) return PICK_FAILED;
@@ -160,7 +188,7 @@ static int pick(DBusConnection *conn) {
     DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, call, DBUS_TIMEOUT_USE_DEFAULT, NULL);
     dbus_message_unref(call);
     if (!reply) return PICK_FAILED;
-    const char *handle = NULL;
+    const char *handle = NULL, *owner = dbus_message_get_sender(reply);
     int result = PICK_FAILED;
     if (!dbus_message_get_args(reply, NULL, DBUS_TYPE_OBJECT_PATH, &handle, DBUS_TYPE_INVALID)) goto out;
     for (;;) {
@@ -169,8 +197,9 @@ static int pick(DBusConnection *conn) {
             int ours = dbus_message_is_signal(msg, "org.freedesktop.portal.Request", "Response") &&
                        dbus_message_has_path(msg, handle);
             if (ours) result = response(msg);
+            int over = ours || portal_gone(msg, owner);
             dbus_message_unref(msg);
-            if (ours) goto out;
+            if (over) goto out;
         }
         if (!dbus_connection_read_write(conn, -1)) goto out;
     }
@@ -212,7 +241,8 @@ int32_t bv_desktop_pick_poll(uint8_t *out, size_t cap) {
     return result;
 }
 #else
-int32_t bv_desktop_open_url(const uint8_t *url, size_t len) { (void)url; (void)len; return -1; }
+int32_t bv_desktop_open_url(const uint8_t *url, size_t len, int32_t tag) { (void)url; (void)len; (void)tag; return -1; }
+int32_t bv_desktop_open_poll(void) { return -1; }
 int32_t bv_desktop_pick_start(void) { return -1; }
 int32_t bv_desktop_pick_poll(uint8_t *out, size_t cap) { (void)out; (void)cap; return -2; }
 #endif

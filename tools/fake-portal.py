@@ -1,6 +1,7 @@
 """A folder picker portal that answers without a person, for test-desktop-x11.sh.
 
-Usage: fake-portal.py <calls.log> <answer file>. The answer is a folder URI, or `cancel`.
+Usage: fake-portal.py <calls.log> <answer file>. The answer is a folder URI, `cancel`, or `hang`
+to leave the dialog open.
 """
 import sys
 
@@ -14,14 +15,17 @@ log, answer_file = sys.argv[1:]
 
 def open_file(conn, sender, path, iface, method, params, call):
     _, title, options = params.unpack()
+    # Read before logging: the test changes the answer once it sees the request.
+    with open(answer_file) as f:
+        answer = f.read().strip()
     with open(log, "a") as f:
         f.write(f"{title}|directory={options.get('directory')}\n")
     handle = f"/org/freedesktop/portal/desktop/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
     call.return_value(GLib.Variant("(o)", (handle,)))
+    if answer == "hang":
+        return
 
     def respond():
-        with open(answer_file) as f:
-            answer = f.read().strip()
         results = {} if answer == "cancel" else {"uris": GLib.Variant("as", [answer])}
         conn.emit_signal(sender, handle, "org.freedesktop.portal.Request", "Response",
                          GLib.Variant("(ua{sv})", (1 if answer == "cancel" else 0, results)))

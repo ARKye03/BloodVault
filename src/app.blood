@@ -343,6 +343,8 @@ pub struct State {
     pub loading: bool = false
     /// The Linux folder picker is open.
     pub picking: bool = false
+    /// A link was handed to `xdg-open`, which may still fail.
+    pub opening: bool = false
     pub ix: vault.index.Index = vault.index.build([], [])
     /// Grows whenever `ix` changes.
     pub ix_rev: u64 = 1
