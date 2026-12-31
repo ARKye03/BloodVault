@@ -74,7 +74,8 @@ priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, 
     let s = vault.app.State.new()
     if vault.work.window_size_kept() is .Some((w, h)) { s.w = w; s.h = h }
     s.light = vault.work.light_kept()
-    s.star = vault.work.star_wanted()
+    // Web links do not open on Linux yet, so the button would only fail there.
+    s.star = !std.os.linux() && vault.work.star_wanted()
     s.mac = !std.os.windows() && !std.os.linux()
     if !root.is_empty() {
         s.loading = true
