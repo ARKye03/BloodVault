@@ -202,9 +202,17 @@ Attachments are limited to 32 KiB each. A chat holds up to 40 replies and each r
 
 ## Download
 
-On 64-bit Windows, use the [installer](#windows-installation-and-automatic-updates) for automatic updates. For a portable copy, download `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) and run it directly. Portable copies need manual updates. The file is unsigned, so SmartScreen may warn the first time. Its SHA-256 is in the release.
+On 64-bit Windows, download `bloodvault.exe` from the [latest release](https://github.com/DevModee/BloodVault/releases/latest) to run it directly, or use the [installer](#windows-installation-and-automatic-updates) for a Start menu shortcut. Both update automatically by default. The file is unsigned, so SmartScreen may warn the first time. Its SHA-256 is in the release.
 
 The same release has builds for Linux (x86_64, glibc 2.38 or newer, Vulkan) and macOS (Apple Silicon, 15 or newer, not signed). They are experimental: CI builds them and they pass the tests, but nobody has used them by hand yet. Each one has a `README.txt` with how to run it. On Linux the folder picker and web links do not work yet, so give the folder on the command line.
+
+### Portable Windows updates
+
+Starting with 0.7.6, the portable executable checks GitHub for a stable update in the background when you close the app. It waits 24 hours after a successful check. Older portable copies need one manual download to get this feature.
+
+Keep the executable in a writable folder. The updater uses Windows PowerShell, verifies the download's SHA-256 and product version, and replaces the executable in place. Your filename stays the same. The previous version is saved alongside it as `bloodvault.exe.previous`. If a check or download fails, the next exit retries. No scheduled task is created.
+
+To disable checks, create an empty file named `bloodvault.exe.no-update` next to the executable. If you renamed it, append `.no-update` to its full filename. Delete that file to resume updates. You can also set `BLOODVAULT_NO_UPDATE=1` before launching. Command-line queries such as `--version` never check for updates.
 
 ### Windows installation and automatic updates
 
@@ -239,7 +247,7 @@ dist/bloodvault.exe path/to/vault
 
 With no arguments it opens the pinned folder, the last folder or the folder picker. Run the tests with `blood test src`.
 
-A program built that way needs the Visual C++ runtime on the PC that runs it. The released one is built with `python tools/build_release.py`, which links that part in.
+A program built that way needs the Visual C++ runtime and skips portable updates. The Windows release is built with `python tools/build_release.py`, which links that runtime in and embeds the portable updater.
 
 ## Measurements
 
@@ -285,7 +293,7 @@ Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0
 
 File operations refuse parent segments, absolute paths, drive letters, alternate streams and device names. Relative links like `[note](../Note.md)` resolve against the index only when the destination is still inside the vault. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The [Windows updater](#windows-installation-and-automatic-updates) contacts GitHub separately unless disabled. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The [portable](#portable-windows-updates) and [installed](#windows-installation-and-automatic-updates) Windows updaters contact GitHub separately unless disabled. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 
