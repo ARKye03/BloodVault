@@ -453,6 +453,45 @@ test "the list under [[ takes the keyboard and the mouse" {
     }
 }
 
+test "copy on a rendered block keeps the original lines and leaves the caret alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let body = "Leé [[Plan]] y respondé. ".repeat(6)
+        body.push("\n\n\tsecond line  ")
+        let note = "Title\n\n~~~\nfirst\n~~~\n\n```text\n$body\n```\n"
+        put(tmp.path(), "Sample.md", note)?
+        let d = open(tmp.path())?
+        d.s.open("Sample.md", false, .None, true)
+        for mode in [vault.app.Mode.Read, vault.app.Mode.Write] {
+            settle(mut d)
+            d.s.tabs[0].mode = mode
+            settle(mut d)
+            let caret = d.s.tabs[0].buf.caret
+            let p = d.s.panes()
+            let (left, width) = vault.app.column(if mode == .Read { p.read } else { p.edit })
+            let dy = if mode == .Read { 0.0 } else { d.s.tabs[0].live.dy }
+            let top = vault.app.TABS_H + vault.app.BAR_H + vault.app.PAD_TOP + dy
+            let x = p.side + left + width - 20.0
+            let count: u64 = 0
+            for k in 0..d.s.tabs[0].page.lines.len() {
+                if d.s.tabs[0].page.lines[k].kind is .Code { first: true, last: _, block: _ } {
+                    let y = top + d.s.tabs[0].page.lines[k].y + 16.0
+                    d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+                    d.w.input_with(mut d.s, .Down { x, y }, paint, on)
+                    d.w.input_with(mut d.s, .Up { x, y }, paint, on)
+                    let expected = if count == 0 { "first" } else { body.clone() }
+                    assert d.s.jobs.len() == 1 && d.s.jobs[0] == .Copy(expected)
+                    d.s.jobs.clear()
+                    assert d.s.tabs[0].buf.caret == caret && !d.s.tabs[0].picking
+                    count += 1
+                }
+            }
+            assert count == 2
+        }
+    }
+}
+
 test "dragging over the reading view picks text" {
     provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
         let tmp = std.r#test.TempDir.with_prefix("bloodvault")?

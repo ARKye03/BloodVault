@@ -2,7 +2,7 @@
 namespace vault.icon
 
 @derive(Copy, Eq)
-pub enum Icon { Side, Info, Search, Plus, Close, Left, Right, Down, Pencil, Folder, Reload, Up, Graph, Trash, Tasks, Calendar, Template, Chat }
+pub enum Icon { Side, Info, Search, Plus, Close, Left, Right, Down, Pencil, Folder, Reload, Up, Graph, Trash, Tasks, Calendar, Template, Chat, Copy }
 
 priv fn stroke(mut c: ui.canvas.Ctx, points: [f32], ink: ui.Color) {
     let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: 3 }
@@ -26,6 +26,10 @@ priv fn ring(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, from: f32, to: f32, i
 
 pub fn paint(mut c: ui.canvas.Ctx, icon: Icon, ink: ui.Color) {
     match icon {
+        .Copy => {
+            stroke(mut c, [3.5, 10.5, 1.5, 10.5, 1.5, 1.5, 10.5, 1.5, 10.5, 3.5], ink)
+            stroke(mut c, [5.5, 5.5, 14.5, 5.5, 14.5, 14.5, 5.5, 14.5, 5.5, 5.5], ink)
+        }
         .Side | .Info => {
             stroke(mut c, [2.0, 3.0, 14.0, 3.0, 14.0, 13.0, 2.0, 13.0, 2.0, 3.0], ink)
             let x: f32 = if icon == .Side { 6.0 } else { 10.0 }

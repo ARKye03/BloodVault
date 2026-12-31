@@ -70,6 +70,8 @@ Type `[[` and it offers the notes of the vault. `![[` offers pictures and notes.
 
 Open `Ctrl+P` and choose **Outline of this note** to filter the headings in the current buffer. Links such as `[[Plan#Week#Monday]]`, `[[#Monday]]`, `[[Plan#^decision]]` and `[Monday](Plan.md#Monday)` jump to the requested section or block.
 
+Use the copy button at the top right of a rendered `text` or code block to copy its contents. It keeps tabs and line breaks and leaves out the Markdown fences.
+
 Reading view hides paired `%%comments%%` and trailing block IDs, highlights `==marked text==` and lists single-line footnote definitions below the note. Comments are still part of the Markdown file and searchable text. They are visible if you share the source.
 
 Paste a clipboard PNG into the editor with `Ctrl+V` on desktops that support image clipboard access. BloodVault writes a new attachment and inserts its wiki link. It reads `attachmentFolderPath` from `.obsidian/app.json` and defaults to the vault root. Undo removes the link and leaves the file in place.

@@ -74,6 +74,7 @@ pub enum Msg {
     Rescan
     Open { path: str, fresh: bool, line: Option<u32> }
     Link { at: u32, fresh: bool }
+    CopyBlock { at: u64 }
     Tab { at: u64 }
     CloseTab { at: u64 }
     CloseActive
@@ -1503,6 +1504,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenVault(root) => { s.loading = true; s.jobs.push(.Load(root)) }
         .Rescan => if !s.root.is_empty() { s.loading = true; s.jobs.push(.Load(s.root.clone())) }
         .Open { path, fresh, line } => s.open(path, fresh, line, true)
+        .CopyBlock(at) => if !s.tabs.is_empty() && at < s.tabs[s.active].page.blocks.len() {
+            s.jobs.push(.Copy(s.tabs[s.active].page.blocks[at].clone()))
+            s.say("Block copied")
+        }
         .Link { at, fresh } => {
             s.follow(at, fresh)
             // Ticking a task from the editor leaves the keyboard there.

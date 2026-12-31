@@ -212,6 +212,19 @@ test "pie and bar charts are drawn" {
     assert bars.drawings.len() == 1 && bars.drawings[0].rects.len() == 6
 }
 
+test "embedded code keeps its own copy text after another block" {
+    provide { vault.page.Metrics.Grid } {
+        let fonts = vault.page.Fonts.new()
+        let ix = vault.index.build([vault.index.Note.new("B.md", "```js\nlet x = 2;\n```")], [])
+        let p = vault.page.render("~~~text\nfirst\n~~~\n\n![[B]]", 600.0, mut fonts, { _ => true }, { _ => .None }, ix, "", 0)
+        let copied: Vec<str> = []
+        for line in p.lines {
+            if line.kind is .Code { first: true, last: _, block } { copied.push(p.blocks[block].clone()) }
+        }
+        assert copied.len() == 2 && copied[0] == "first" && copied[1] == "let x = 2;"
+    }
+}
+
 test "an embedded page can point back without expanding forever or editing the parent" {
     provide { vault.page.Metrics.Grid } {
         let fonts = vault.page.Fonts.new()
