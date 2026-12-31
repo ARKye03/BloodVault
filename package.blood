@@ -1,7 +1,7 @@
 /// BloodVault: a native Markdown vault app.
 Package {
     name: "bloodvault"
-    version: "0.7.6"
+    version: "0.7.7"
     windows: Windows { icon: "docs/bloodvault.ico", product: "BloodVault", description: "BloodVault" }
     src: "src"
     entry: "vault.main"
