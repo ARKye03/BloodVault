@@ -77,7 +77,7 @@ pub fn Note.new(path: str, move text: str) -> Note {
 }
 
 /// Link targets compare folded, with `/` separators and explicit relative paths intact.
-priv fn link_key(target: str) -> str {
+pub fn link_key(target: str) -> str {
     let k = std.text.replace_ascii_byte(std.text.lower(target), '\\', '/')
     let start: u64 = 0
     if k.starts_with("/") { start = 1 }
