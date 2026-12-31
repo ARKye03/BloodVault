@@ -289,3 +289,34 @@ test "indexed radicals draw the degree or leave unsupported input intact" {
     let p = lay("$$$$\n\\sqrt[3]{x}\n$$$$\n", 600.0)
     assert p.drawings[0].words[0].text == "3" && p.drawings[0].words[1].text == "x"
 }
+
+test "inline code wraps with room for its box" {
+    let notes = [
+        "Use `[NAME]` (such as `atom`, `market`, `New-Web`, `panel`, `lunar`, `drink`, `folio`).",
+        "`one two three four five six seven eight` and `nine ten`",
+        "`abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz`.",
+        "a`b`c`d`e`f`g`h`i`j`k`l`m`n`o`p`q`r`s`t`u"
+    ]
+    for note in notes {
+        let wide = lay(note, 4000.0)
+        assert rows(wide).len() == 1
+        for width in 60..500 {
+            let p = lay(note, width.to_f32())
+            for line in p.lines {
+                assert line.kind == .Gap || !line.segs.is_empty()
+                for g in line.segs {
+                    assert g.x + g.w + (if g.look.chip { 4.0 } else { 0.0 }) <= width.to_f32() + 0.01
+                }
+            }
+            assert p.text.replace(" ", "").replace("\n", "") == wide.text.replace(" ", "").replace("\n", "")
+        }
+    }
+}
+
+test "a table cell that ends in code stays on one row when it fits" {
+    let p = lay("| a | b |\n|---|--:|\n| run `make all` | `x y` |\n", 600.0)
+    let r = rows(p)
+    assert r.len() == 2 && r[1] == "run|make all|x y"
+    let last = p.lines[p.lines.len() - 1]
+    assert last.segs[0].y - last.segs[2].y < 4.0 && last.segs[2].y - last.segs[0].y < 4.0
+}

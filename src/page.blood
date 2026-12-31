@@ -239,6 +239,16 @@ priv fn set_row(pieces: Vec<Piece>, atoms: Vec<Atom>, mut fonts: Fonts) -> Vec<S
     out
 }
 
+/// The room a run takes besides its text: a chip has 4 points of its box on each side.
+priv fn box_room(look: Look) -> f32 { if look.chip { 8.0 } else { 0.0 } }
+
+/// Where a row ends, with the box of its last chip.
+priv fn end_of(row: Vec<Seg>) -> f32 {
+    if row.is_empty() { return 0.0 }
+    let s = row.len() - 1
+    row[s].x + row[s].w + box_room(row[s].look) / 2.0
+}
+
 /// Breaks `pieces` into rows no wider than `width`. Words longer than a row are split.
 priv fn wrap(pieces: Vec<Piece>, width: f32, mut fonts: Fonts) -> Vec<Vec<Seg>> needs { Metrics } {
     let atoms = atoms_of(pieces, mut fonts)
@@ -255,10 +265,12 @@ priv fn wrap(pieces: Vec<Piece>, width: f32, mut fonts: Fonts) -> Vec<Vec<Seg>> 
             continue
         }
         let j = i + 1
-        let need = atoms[i].w
-        while j < atoms.len() && !atoms[j].space && !atoms[j].hard { need += atoms[j].w; j += 1 }
         let look = pieces[atoms[i].piece].look
+        let need = atoms[i].w + box_room(look)
+        while j < atoms.len() && !atoms[j].space && !atoms[j].hard { need += atoms[j].w + box_room(pieces[atoms[j].piece].look); j += 1 }
         let gap = if atoms[i].space && x > 0.0 { fonts.advance(32, look.face, look.size) } else { 0.0 }
+        // A word that goes on in the chip before it does not open another box.
+        if !row.is_empty() && row[row.len() - 1].piece == atoms[i].piece { gap -= box_room(look) }
         if x > 0.0 && x + gap + need > width {
             rows.push(set_row(pieces, row, mut fonts))
             row.clear()
@@ -275,16 +287,18 @@ priv fn wrap(pieces: Vec<Piece>, width: f32, mut fonts: Fonts) -> Vec<Vec<Seg>> 
             let a = atoms[k]
             let from = a.start
             let at = a.start
+            let boxed = box_room(pieces[a.piece].look)
+            x += boxed
             while at < a.end {
                 let d = std.text.decode_char(pieces[a.piece].text, at)
                 let w = fonts.advance(d.c, pieces[a.piece].look.face, pieces[a.piece].look.size)
-                if x > 0.0 && x + w > width {
+                if (at > from || !row.is_empty()) && x + w > width {
                     if at > from { row.push(Atom { piece: a.piece, start: from, end: at, space: false, hard: false, w: 0.0 }) }
                     let split = set_row(pieces, row, mut fonts)
                     if !split.is_empty() { split[0].joined = true }
                     rows.push(move split)
                     row.clear()
-                    x = 0.0
+                    x = boxed
                     from = at
                 }
                 x += w
@@ -851,8 +865,7 @@ priv fn set_cells(cells: Vec<Vec<Piece>>, widths: Vec<f32>, aligns: Vec<md.Align
             most = std.num.max(most, rows.len())
             let k: u64 = 0
             for segs in move rows {
-                let used: f32 = 0.0
-                if segs.len() > 0 { let s = segs.len() - 1; used = segs[s].x + segs[s].w }
+                let used = end_of(segs)
                 let shift: f32 = match aligns[c] { .Right => room - used, .Center => (room - used) / 2.0, _ => 0.0 }
                 seat(mut segs, CELL_H, CELL_PT)
                 for s in move segs {
@@ -896,7 +909,7 @@ priv fn fit_columns(natural: Vec<f32>, room: f32) -> Vec<f32> {
 
 priv fn row_width(rows: Vec<Vec<Seg>>) -> f32 {
     let w: f32 = 0.0
-    for r in rows { if r.len() > 0 { w = std.num.max(w, r[r.len() - 1].x + r[r.len() - 1].w) } }
+    for r in rows { w = std.num.max(w, end_of(r)) }
     w
 }
 
