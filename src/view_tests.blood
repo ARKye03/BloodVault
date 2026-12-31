@@ -660,3 +660,34 @@ test "the line that asks for a star takes its room from the panes and gives it b
         assert !fresh.asks_star()
     }
 }
+
+/// How many runs of the last drawn frame show exactly `text`.
+priv fn drawn(d: Desk, text: str) -> u64 {
+    let want = std.bytes.of_str(text)
+    let n: u64 = 0
+    for run in d.w.slab.v.decl.paint_texts {
+        if run.byte_len.to_u64() != want.len() { continue }
+        let same = true
+        for i in 0..want.len() { if d.w.slab.v.decl.bytes[run.byte_off.to_u64() + i] != want[i] { same = false; break } }
+        if same { n += 1 }
+    }
+    n
+}
+
+test "the first line of a code block is drawn next to its copy button" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), "Sample.md", "Title\n\n```text\nopening\nmiddle\n```\n\n```text\nalone\n```\n")?
+        let d = open(tmp.path())?
+        d.s.open("Sample.md", false, .None, true)
+        for mode in [vault.app.Mode.Read, vault.app.Mode.Write] {
+            settle(mut d)
+            d.s.tabs[0].mode = mode
+            settle(mut d)
+            assert drawn(d, "middle") == 1
+            assert drawn(d, "opening") == 1
+            assert drawn(d, "alone") == 1
+        }
+    }
+}

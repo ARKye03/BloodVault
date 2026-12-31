@@ -1053,17 +1053,12 @@ priv fn page_line(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, t
         for b in l.bars { fill(mut v, left + b, 0.0, 3.0, l.h, rgb(th.red), 0.0) }
         match l.kind {
             .Rule => fill(mut v, x, 0.0, l.w, 1.0, rgb(th.rule))
-            .Code { first, last, block } => {
+            .Code { first, last, block: _ } => {
                 let c = rgb(th.code_back)
                 if first && last { fill(mut v, x, 0.0, l.w, l.h, c, 8.0) }
                 else if first { fill(mut v, x, 0.0, l.w, l.h, c, 8.0); fill(mut v, x, 8.0, l.w, l.h - 8.0, c) }
                 else if last { fill(mut v, x, 0.0, l.w, l.h, c, 8.0); fill(mut v, x, 0.0, l.w, l.h - 8.0, c) }
                 else { fill(mut v, x, 0.0, l.w, l.h, c) }
-                if first && !s.tabs[tab].page.blocks[block].is_empty() {
-                    v.col("copy", ui.Box { w: fixed(x + l.w), h: fixed(l.h), pad: ui.Insets { left: x + l.w - 34.0, top: 2.0 } }) { mut v =>
-                        icon_button(th, mut v, "block", "Copy block", .Copy, false, .CopyBlock(block))
-                    }
-                }
             }
             .Row { head, odd: _, last: _ } => {
                 if head { fill(mut v, x, 0.0, l.w, l.h, rgb(th.surface), 0.0) }
@@ -1094,6 +1089,12 @@ priv fn page_line(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>, t
             if g.look.strike { fill(mut v, x + g.x, g.y + g.look.size * 0.75, g.w, 1.0, color) }
         }
         marker(th, mut v, l, left)
+        // Nothing can be painted on the line once it has a child, so the button goes after the text.
+        if l.kind is .Code { first: true, last: _, block } && !s.tabs[tab].page.blocks[block].is_empty() {
+            v.col("copy", ui.Box { w: fixed(x + l.w), h: fixed(l.h), pad: ui.Insets { left: x + l.w - 34.0, top: 2.0 } }) { mut v =>
+                icon_button(th, mut v, "block", "Copy block", .Copy, false, .CopyBlock(block))
+            }
+        }
         for i in 0..l.segs.len() {
             let look = l.segs[i].look
             if look.link == vault.page.NO_LINK { continue }
