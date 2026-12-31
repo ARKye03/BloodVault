@@ -60,6 +60,8 @@ test "text that only looks like frontmatter is body" {
 
 test "fold drops case and accents" {
     assert fold("ÍNDICE Año Über çedilla") == "indice ano uber cedilla"
+    assert fold("Łódź") == "lodz"
+    assert fold("Zażółć gęślą jaźń") == "zazolc gesla jazn"
     assert fold("Plain ASCII") == "plain ascii"
     assert fold("e\u{301}") == "e"
     assert fold("日本 Привет") == "日本 привет"
