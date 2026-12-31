@@ -26,6 +26,8 @@ pub const TABS_H: f32 = 40.0
 pub const BAR_H: f32 = 40.0
 pub const FIND_H: f32 = 42.0
 pub const STATUS_H: f32 = 28.0
+pub const STAR_H: f32 = 34.0
+pub const REPOSITORY: str = "https://github.com/DevModee/BloodVault"
 pub const SIDE_HEAD_H: f32 = 128.0
 pub const INFO_HEAD_H: f32 = 40.0
 priv const TEXT_MAX: f32 = 740.0
@@ -62,6 +64,10 @@ pub enum Op {
 
 @derive(Copy, Eq, Show)
 pub enum Choice { Save, Discard, Cancel, Overwrite, Reload, Delete }
+
+/// What to do about the line that asks for a star.
+@derive(Copy, Eq, Show)
+pub enum StarReply { Open, Later, Never }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -164,6 +170,7 @@ pub enum Msg {
     ReplaceOne
     ReplaceAll
     ToggleTheme
+    Star { reply: StarReply }
     /// The mouse went over text, a link or something else.
     Pointer { shape: u8 }
     /// Show the picture uploaded as `slot` over the whole window.
@@ -223,6 +230,8 @@ pub enum Job {
     Search
     /// Write down whether the light theme is on.
     Theme
+    /// Open the repository if asked to, and write down when to ask again.
+    Star { reply: StarReply }
     Quit
 }
 
@@ -386,6 +395,8 @@ pub struct State {
     pub closed: Vec<str> = []
     pub editorial: bool = false
     pub light: bool = false
+    /// The line above the status bar asks for a star on GitHub.
+    pub star: bool = false
     /// The shape the mouse pointer should have.
     pub pointer: u8 = 0
     /// A canvas interaction changed what is on screen.
@@ -435,7 +446,7 @@ pub fn State.panes(s: State) -> Panes {
     let body = std.num.max(s.w - side - info, 160.0)
     let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
     let find: f32 = match s.find { .Some(f) => if f.swap is .Some(_) { FIND_H * 2.0 } else { FIND_H }, .None => 0.0 }
-    let h = std.num.max(s.h - TABS_H - BAR_H - STATUS_H - find, 60.0)
+    let h = std.num.max(s.h - TABS_H - BAR_H - s.foot_h() - find, 60.0)
     match mode {
         .Read => Panes { side, info, body, edit: 0.0, read: body, h }
         .Write => Panes { side, info, body, edit: body, read: 0.0, h }
@@ -443,9 +454,15 @@ pub fn State.panes(s: State) -> Panes {
     }
 }
 
+/// Whether the line that asks for a star is on screen. The welcome screen goes without it.
+pub fn State.asks_star(s: State) -> bool { s.star && !s.root.is_empty() }
+
+/// Height of everything under the panes.
+pub fn State.foot_h(s: State) -> f32 { if s.asks_star() { STATUS_H + STAR_H } else { STATUS_H } }
+
 /// Width and height of the pane the graph fills.
 pub fn State.graph_size(s: State) -> (f32, f32) {
-    (s.panes().body, std.num.max(s.h - TABS_H - STATUS_H, 60.0))
+    (s.panes().body, std.num.max(s.h - TABS_H - s.foot_h(), 60.0))
 }
 
 /// Moves the layout on by one step. Returns whether there is a new frame to draw.
@@ -493,7 +510,7 @@ priv fn State.sync_tasks(mut s: State) -> bool {
     false
 }
 
-pub fn State.tasks_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - STATUS_H - BAR_H, 60.0) }
+pub fn State.tasks_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - s.foot_h() - BAR_H, 60.0) }
 
 priv fn State.show_done(mut s: State) {
     let open = std.mem.replace(mut s.tasks, .None)
@@ -736,7 +753,7 @@ pub fn Tab.read_h(t: Tab) -> f32 { t.page.h + PAD_TOP + PAD_END }
 
 pub fn State.tree_view_h(s: State) -> f32 {
     let chip = if s.filter is .Some(_) { 36.0 } else { 0.0 }
-    std.num.max(s.h - SIDE_HEAD_H - STATUS_H - chip, 40.0)
+    std.num.max(s.h - SIDE_HEAD_H - s.foot_h() - chip, 40.0)
 }
 
 /// Rows the sidebar list holds.
@@ -1068,7 +1085,7 @@ pub fn State.dirty_tabs(s: State) -> u64 {
     n
 }
 
-pub fn State.chat_h(s: State) -> f32 { std.num.max(80.0, s.h - STATUS_H - 176.0) }
+pub fn State.chat_h(s: State) -> f32 { std.num.max(80.0, s.h - s.foot_h() - 176.0) }
 
 /// Keys of the fields the app focuses, as `vault.view` nests them.
 priv fn chat_id() -> ui.Id { ui.key("root").child("frame").child("main").child("chat").child("compose").child("message") }
@@ -1426,7 +1443,7 @@ pub fn State.tags_h(s: State) -> f32 {
     if n == 0 { 84.0 } else { 52.0 + std.num.min(n, 6).to_f32() * 32.0 }
 }
 
-pub fn State.backs_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - STATUS_H - INFO_HEAD_H - s.tags_h(), 60.0) }
+pub fn State.backs_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - s.foot_h() - INFO_HEAD_H - s.tags_h(), 60.0) }
 
 /// Keeps the preview beside the editor on the same paragraph.
 priv fn State.follow_editor(mut s: State) {
@@ -1608,6 +1625,11 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReplaceOne => s.replace_one()
         .ReplaceAll => s.replace_all()
         .ToggleTheme => { s.light = !s.light; s.jobs.push(.Theme) }
+        .Star(reply) => {
+            s.star = false
+            s.jobs.push(.Star(reply))
+            s.focus_editor(mut cmds)
+        }
         .Pointer(shape) => s.pointer = shape
         .Zoom(slot) => s.zoomed = .Some(slot)
         .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {

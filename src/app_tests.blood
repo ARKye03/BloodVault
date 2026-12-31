@@ -1747,3 +1747,40 @@ test "recovering a long name leaves space for the suffix" {
         assert get(root, file)? == "new before"
     }
 }
+
+test "a star is asked for after some days, later again, and never after an answer" {
+    assert vault.work.star_due("", 100) is .None
+    assert vault.work.star_due("soon", 100) is .None
+    assert vault.work.star_due("103\n", 102) == .Some(false)
+    assert vault.work.star_due("103\n", 103) == .Some(true)
+    assert vault.work.star_due("never\n", 9999) == .Some(false)
+    // A simulated computer, so the settings of whoever runs the tests are left alone.
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimDisk, std.sim.SimEnvStore, std.sim.SimHost, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        for name in ["APPDATA", "XDG_CONFIG_HOME", "HOME"] { std.sim.EnvCtrl.set(name, "/settings") }
+        let day: i64 = 86400000000000
+        std.sim.ClockCtrl.set_wall_base(day * 20000)
+        assert !vault.work.star_wanted()
+        std.sim.ClockCtrl.set_wall_base(day * 20002)
+        assert !vault.work.star_wanted()
+        std.sim.ClockCtrl.set_wall_base(day * 20003)
+        assert vault.work.star_wanted()
+
+        let s = vault.app.State.new()
+        s.star = true
+        send(mut s, .Star(.Later))
+        assert !s.star && ui.desktop.MemoryDesktopCtrl.opened_urls().is_empty()
+        std.sim.ClockCtrl.set_wall_base(day * 20032)
+        assert !vault.work.star_wanted()
+        std.sim.ClockCtrl.set_wall_base(day * 20033)
+        assert vault.work.star_wanted()
+
+        // A browser that does not open leaves the question for the next session.
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        send(mut s, .Star(.Open))
+        assert s.note_bad && vault.work.star_wanted()
+        send(mut s, .Star(.Open))
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == [vault.app.REPOSITORY.clone()]
+        std.sim.ClockCtrl.set_wall_base(day * 29999)
+        assert !vault.work.star_wanted()
+    }
+}

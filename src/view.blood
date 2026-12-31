@@ -197,6 +197,7 @@ pub fn draw(s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
                     if s.chat.open { chat(th, s, mut v) } else if s.panes().info > 0.0 { info(th, s, mut v) }
                 }
             }
+            if s.asks_star() { star(th, s, mut v) }
             status(th, s, mut v)
         }
         if s.suggest is .Some(g) { suggestions(th, s, g, mut v) }
@@ -1421,7 +1422,7 @@ priv fn suggestions(th: Look, s: vault.app.State, g: vault.suggest.Suggest, mut 
     let h = g.items.len().to_f32() * row_h + 10.0
     let x = std.num.max(std.num.min(p.side + across - 12.0, s.w - w - 8.0), p.side + 4.0)
     let under = top + line + tall + 2.0
-    let y = if under + h > s.h - vault.app.STATUS_H { std.num.max(top + line - h - 2.0, top) } else { under }
+    let y = if under + h > s.h - s.foot_h() { std.num.max(top + line - h - 2.0, top) } else { under }
     v.col("suggest", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y, left: x } }) { mut v =>
         let style = card(th, mut v)
         v.col("card", ui.Box { w: fixed(w), h: .Hug, pad: ui.Insets.xy(5.0, 5.0), style }) { mut v =>
@@ -1787,6 +1788,38 @@ pub fn ms(x: f64) -> str {
     if x >= 100.0 { return "${grouped((x + 0.5).to_u64())} ms" }
     let tenths = (x * 10.0 + 0.5).to_u64()
     "${tenths / 10}.${tenths % 10} ms"
+}
+
+/// Asks for a star on GitHub, until one of its answers is picked.
+priv fn star(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {
+    let h = vault.app.STAR_H
+    let back = v.style(ui.Style { bg: .Some(rgb(th.back)) })
+    let answers: Vec<(str, str, vault.app.StarReply)> = [
+        ("open", "Star on GitHub", .Open), ("later", "Later", .Later), ("never", "Don't show again", .Never)
+    ]
+    let font = ui.Font.sized(12.5, 1)
+    let taken: f32 = 0.0
+    for a in answers { taken += v.measure_text(a.1, font) + 20.0 + 4.0 }
+    v.row("star", ui.Box { w: .Fill, h: fixed(h), align: .Center, pad: ui.Insets { left: 14.0, right: 8.0 }, gap: 4.0, style: back }) { mut v =>
+        fill(mut v, 0.0, 0.0, s.w, 1.0, rgb(th.line))
+        // A row can only be painted on before its first child.
+        let room = std.num.max(s.w - 40.0 - taken - 16.0, 0.0)
+        let text = "BloodVault is free and open source. If you find it useful, would you give it a star?"
+        if v.measure_text(text, ui.Font.sized(12.5, 0)) > room { text = "Enjoying BloodVault? Give it a star." }
+        let shown = fit(mut v, text, room, 12.5, 0)
+        put(mut v, shown, 40.0, h / 2.0, room, 12.5, 0, th.soft)
+        icon(th, mut v, "icon", .Star, th.link)
+        v.space()
+        for a in answers {
+            let tw = v.measure_text(a.1, font)
+            let style = v.style(press(th, 5.0))
+            v.col(a.0, box_of(tw + 20.0, 24.0, style)) { mut v =>
+                put(mut v, a.1, 10.0, 12.0, tw, 12.5, 1, if a.2 == .Open { th.link } else { th.soft })
+            }
+            v.on_click(.Star(a.2))
+            v.describe_click_label(a.1)
+        }
+    }
 }
 
 priv fn status(th: Look, s: vault.app.State, mut v: ui.View<vault.app.Msg>) {

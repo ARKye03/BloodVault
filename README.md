@@ -8,10 +8,13 @@
 # BloodVault
 
 [![Written in Blood](https://img.shields.io/badge/Written_in-Blood-a31d32?style=flat-square)](src/main.blood)
+[![GitHub stars](https://img.shields.io/github/stars/DevModee/BloodVault?style=flat-square&label=Stars&color=a31d32)](https://github.com/DevModee/BloodVault/stargazers)
 
 A native app for folders of Markdown notes, written in [Blood](https://github.com/anomalyco/blood). It opens an Obsidian vault as it is: plain `.md` and `.markdown` files, `[[wikilinks]]`, `#tags` and YAML frontmatter. One executable, no browser engine, no account.
 
 ![A note with its backlinks and tags](docs/vault.png)
+
+If BloodVault is useful to you, consider [giving it a star on GitHub](https://github.com/DevModee/BloodVault) ⭐ It helps other people find it.
 
 </div>
 
@@ -293,7 +296,7 @@ Before the fix, BloodVault used [90.62% of one core at idle](bench/results-0.7.0
 
 File operations refuse parent segments, absolute paths, drive letters, alternate streams and device names. Relative links like `[note](../Note.md)` resolve against the index only when the destination is still inside the vault. A `[[../../secret]]` link does nothing. Junctions and symbolic links are not followed. `node_modules` and every folder whose name starts with a dot, such as `.git` and `.obsidian`, are skipped.
 
-Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The [portable](#portable-windows-updates) and [installed](#windows-installation-and-automatic-updates) Windows updaters contact GitHub separately unless disabled. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
+Only `http` and `https` links open, in your browser. `javascript:`, `file:` and program paths are refused. The editor contacts the network when you send a message in [optional chat](#optional-chat). The [portable](#portable-windows-updates) and [installed](#windows-installation-and-automatic-updates) Windows updaters contact GitHub separately unless disabled. Outside the vault the editor stores recovery copies, the path of the last folder, the theme, when to ask for a GitHub star, and the tabs open in each one with your place in each note, in `%APPDATA%\BloodVault`. The settings in `.obsidian` are read and never written, and which plugins you turned on is kept in `%APPDATA%\BloodVault` too.
 
 ## Limits
 

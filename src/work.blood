@@ -130,6 +130,61 @@ priv fn keep_theme(light: bool) needs { std.sys.Fs, std.sys.Env } {
     } catch { std.sys.IoError { .. } => return }
 }
 
+priv fn star_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "star.txt")
+}
+
+/// Days before the first request for a star, and between "Later" and the next one.
+priv const STAR_FIRST: u64 = 3
+priv const STAR_AGAIN: u64 = 30
+
+/// Reads the day from which to ask for a star. `never` and a day still to come mean no, and
+/// `.None` means no day is written down yet.
+pub fn star_due(text: str, today: u64) -> Option<bool> {
+    let kept = text.trim()
+    if kept == "never" { return .Some(false) }
+    let day = std.num.parse_u64(kept) ?? return .None
+    .Some(today >= day)
+}
+
+/// The number of whole days since 1970.
+priv fn today() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 86400000000000).to_u64() }
+
+priv fn keep_star(text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let file = star_file()
+    if file.is_empty() { return false }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("$text\n"))?
+    } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Whether to ask for a star in this session. The first run only writes down when to.
+pub fn star_wanted() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let file = star_file()
+    if file.is_empty() { return false }
+    let text = ""
+    if std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => return false } {
+        // A file that cannot be read may say never, so it counts as that.
+        let data = std.sys.Fs.read_regular_bounded(file, 64) catch { std.sys.IoError { .. } => return false }
+        text = std.text.from_utf8_lossy(data.view_of())
+    }
+    if star_due(text, today()) is .Some(due) { return due }
+    let _ = keep_star("${today() + STAR_FIRST}")
+    false
+}
+
+priv fn star(mut s: vault.app.State, reply: vault.app.StarReply) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, ui.desktop.Host } {
+    if reply == .Open {
+        // If the page did not open, the next session asks again.
+        ui.desktop.open_url(vault.app.REPOSITORY) catch { err => { s.say("The browser could not open that link: $err", true); return } }
+    }
+    let _ = keep_star(if reply == .Later { "${today() + STAR_AGAIN}" } else { "never" })
+}
+
 /// The plugins the user turned on in this vault, kept outside it, so a vault copied from
 /// someone else never arrives with its code already allowed.
 priv fn enabled_file(root: str) -> str needs { std.sys.Env } {
@@ -339,6 +394,7 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
     match job {
         .Toggle(id) => toggle_plugin(mut s, id)
         .Theme => keep_theme(s.light)
+        .Star(reply) => star(mut s, reply)
         .Plugin { id, command } => run_plugin(mut s, id, command)
         .PickFolder => {
             if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }

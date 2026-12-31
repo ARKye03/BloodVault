@@ -626,3 +626,37 @@ test "the keys for today's note and for templates work from the window" {
         assert d.s.tabs[d.s.active].buf.text == "- [ ] pack\n- [ ] leave"
     }
 }
+
+test "the line that asks for a star takes its room from the panes and gives it back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host.Memory, vault.plugins.Js } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodvault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = open(tmp.path())?
+        let bar = ui.key("root").child("frame").child("star")
+        let status = ui.key("root").child("frame").child("status")
+        assert d.w.rect_of(bar) is .None
+        let before = d.s.panes().h
+        for reply in ["open", "later", "never"] {
+            d.s.star = true
+            settle(mut d)
+            assert d.s.panes().h == before - vault.app.STAR_H
+            let r = d.w.rect_of(bar) ?? ui.Rect.zero()
+            let foot = d.w.rect_of(status) ?? ui.Rect.zero()
+            assert r.h == vault.app.STAR_H && r.y + r.h == foot.y && foot.y + foot.h == 800.0
+            let b = d.w.rect_of(bar.child(reply)) ?? ui.Rect.zero()
+            assert b.w > 0.0 && b.x + b.w <= 1280.0
+            // The job stays queued: running it would write to the settings of whoever runs the tests.
+            let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+            d.w.input_with(mut d.s, .Move { x, y }, paint, on)
+            d.w.input_with(mut d.s, .Down { x, y }, paint, on)
+            d.w.input_with(mut d.s, .Up { x, y }, paint, on)
+            assert !d.s.star && d.s.panes().h == before
+            assert d.s.jobs.contains(.Star(if reply == "open" { .Open } else if reply == "later" { .Later } else { .Never }))
+            d.s.jobs.clear()
+        }
+        // The welcome screen does not ask.
+        let fresh = vault.app.State.new()
+        fresh.star = true
+        assert !fresh.asks_star()
+    }
+}
