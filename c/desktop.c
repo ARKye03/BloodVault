@@ -22,6 +22,7 @@
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define PICK_CANCELLED (-1)
 #define PICK_FAILED (-2)
+#define PICK_CLOSED (-3)
 
 extern char **environ;
 
@@ -37,34 +38,11 @@ static int detach(void *(*run)(void *), void *arg) {
     return 0;
 }
 
-typedef struct { pid_t pid; int32_t tag; } Opener;
+typedef struct { int32_t tag; char url[]; } Opener;
 static atomic_int openers_watched, openers_failed;
 
-/* xdg-open may stay alive as long as the browser, so only a failure in the first seconds counts. */
-static void *watch_opener(void *arg) {
-    Opener job = *(Opener *)arg;
-    free(arg);
-    int status = 0;
-    pid_t got = 0;
-    for (int i = 0; i < 100 && got == 0; i++) {
-        nanosleep(&(struct timespec){ .tv_nsec = 50 * 1000 * 1000 }, NULL);
-        got = waitpid(job.pid, &status, WNOHANG);
-    }
-    if (got == job.pid && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) atomic_fetch_or(&openers_failed, job.tag);
-    atomic_fetch_sub(&openers_watched, 1);
-    if (got == 0) waitpid(job.pid, NULL, 0);
-    return NULL;
-}
-
-/* Starts xdg-open. A failure after this returns shows up as `tag`, one bit, in bv_desktop_open_poll. */
-int32_t bv_desktop_open_url(const uint8_t *url, size_t len, int32_t tag) {
-    Opener *job = malloc(sizeof(*job));
-    if (!job) return -1;
-    char *text = malloc(len + 1);
-    if (!text) { free(job); return -1; }
-    memcpy(text, url, len);
-    text[len] = 0;
-    char *argv[] = { "xdg-open", text, NULL };
+static int spawn_opener(char *url, pid_t *pid) {
+    char *argv[] = { "xdg-open", url, NULL };
     posix_spawn_file_actions_t files;
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&files);
@@ -73,15 +51,42 @@ int32_t bv_desktop_open_url(const uint8_t *url, size_t len, int32_t tag) {
     posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
     posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-    int failed = posix_spawnp(&job->pid, "xdg-open", &files, &attr, argv, environ);
+    int failed = posix_spawnp(pid, "xdg-open", &files, &attr, argv, environ);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
-    free(text);
-    if (failed) { free(job); return -1; }
+    return failed;
+}
+
+/* xdg-open may stay alive as long as the browser, so only a failure in the first seconds counts. */
+static void *open_worker(void *arg) {
+    Opener *job = arg;
+    int status = 0;
+    pid_t pid, got = 0;
+    int failed = spawn_opener(job->url, &pid);
+    for (int i = 0; i < 100 && got == 0 && !failed; i++) {
+        nanosleep(&(struct timespec){ .tv_nsec = 50 * 1000 * 1000 }, NULL);
+        got = waitpid(pid, &status, WNOHANG);
+    }
+    if (!failed && got == pid) failed = !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+    if (failed) atomic_fetch_or(&openers_failed, job->tag);
+    free(job);
+    atomic_fetch_sub(&openers_watched, 1);
+    if (got == 0 && !failed) waitpid(pid, NULL, 0);
+    return NULL;
+}
+
+/* Hands the link to xdg-open. A failure shows up later as `tag`, one bit, in bv_desktop_open_poll. */
+int32_t bv_desktop_open_url(const uint8_t *url, size_t len, int32_t tag) {
+    Opener *job = malloc(sizeof(*job) + len + 1);
+    if (!job) return -1;
     job->tag = tag;
+    memcpy(job->url, url, len);
+    job->url[len] = 0;
     atomic_fetch_add(&openers_watched, 1);
-    if (detach(watch_opener, job) != 0) { atomic_fetch_sub(&openers_watched, 1); free(job); }
-    return 0;
+    if (detach(open_worker, job) == 0) return 0;
+    atomic_fetch_sub(&openers_watched, 1);
+    free(job);
+    return -1;
 }
 
 /* The tags that failed since the last call, or -1 when none did and none is being watched. */
@@ -98,7 +103,8 @@ static int hex(char c) {
     return -1;
 }
 
-/* Turns a local file URI into a path. */
+/* Turns a local file URI into a path. KDE ends a folder with a slash, which would leave the
+ * vault without a name and with settings of its own. */
 static int file_path(const char *uri, char *out, size_t cap) {
     if (strncmp(uri, "file:///", 8) != 0) return -1;
     size_t n = 0;
@@ -113,6 +119,7 @@ static int file_path(const char *uri, char *out, size_t cap) {
         if (n + 1 >= cap) return -1;
         out[n++] = c;
     }
+    while (n > 1 && out[n - 1] == '/') n--;
     out[n] = 0;
     return 0;
 }
@@ -133,7 +140,8 @@ static int response(DBusMessage *msg) {
     if (!dbus_message_has_signature(msg, "ua{sv}") || !dbus_message_iter_init(msg, &args)) return PICK_FAILED;
     dbus_uint32_t status;
     dbus_message_iter_get_basic(&args, &status);
-    if (status != 0) return status == 1 ? PICK_CANCELLED : PICK_FAILED;
+    /* GTK's dialog answers 2 for Escape and the close button, and so does a backend that broke. */
+    if (status != 0) return status == 1 ? PICK_CANCELLED : PICK_CLOSED;
     dbus_message_iter_next(&args);
     for (dbus_message_iter_recurse(&args, &options);
          dbus_message_iter_get_arg_type(&options) == DBUS_TYPE_DICT_ENTRY;
@@ -229,7 +237,8 @@ int32_t bv_desktop_pick_start(void) {
     return 0;
 }
 
-/* The length of the chosen path, 0 while the dialog is open, -1 if cancelled, -2 if it failed. */
+/* The length of the chosen path, 0 while the dialog is open, -1 if cancelled, -2 if it failed,
+ * -3 if it closed without an answer. */
 int32_t bv_desktop_pick_poll(uint8_t *out, size_t cap) {
     if (atomic_load(&pick_state) != DONE) return 0;
     int result = pick_result;

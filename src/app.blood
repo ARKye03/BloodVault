@@ -921,6 +921,10 @@ pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
     s.filter = .None
     s.find = .None
     s.dialog = .None
+    // Its rows belong to the vault before, plugin commands included.
+    s.palette = .None
+    s.month = .None
+    s.zoomed = .None
     s.graph = .None
     s.tasks = .None
     s.tree_y = 0.0

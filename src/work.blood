@@ -415,6 +415,7 @@ priv fn poll_picker(mut s: vault.app.State) -> bool needs { vault.plugins.Js } {
         s.autosave()
         s.jobs.push(.Picked(std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])))
     } else if n == -2 { s.say("The folder picker did not work. It needs xdg-desktop-portal with a file chooser", true) }
+    else if n == -3 { s.say("The folder picker closed and no folder was chosen") }
     true
 }
 
@@ -454,7 +455,9 @@ priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { 
             } }
             if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
         }
-        .Picked(root) => if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true) } else { load(mut s, root) }
+        // What the jobs before it queued is still for the old vault.
+        .Picked(root) => if !s.jobs.is_empty() { s.jobs.push(.Picked(root.clone())) }
+            else if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true) } else { load(mut s, root) }
         .Load(root) => {
             let (folder, note) = launch_target(root)
             load(mut s, folder)

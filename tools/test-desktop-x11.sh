@@ -36,7 +36,8 @@ kill "$portal"
 python3 "$here/fake-portal.py" "$root/calls" "$root/answer" &
 portal=$!
 sleep 2
-echo "file://$root/Caf%C3%A9%20100%25%20notes" > "$root/answer"
+# KDE's dialog ends the folder with a slash.
+echo "file://$root/Caf%C3%A9%20100%25%20notes/" > "$root/answer"
 xdotool key --delay 100 ctrl+shift+o
 until_true calls 3 || fail 'the picker did not open again after the portal died'
 grep -Fxq 'Open a folder of notes|directory=True' "$root/calls" || fail 'the picker did not ask for a folder'
